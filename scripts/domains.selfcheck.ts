@@ -59,6 +59,11 @@ check("once live, transient states keep it live, terminal ones take it offline",
 	domainFromCloudflare({ status: "active", ssl: { status: "expired" } }, "a.b", "t.c", true).status,
 	domainFromCloudflare(null, "a.b", "t.c", true).status,
 ], ["active", "active", "pending", "pending", "pending"]);
+check(
+	"without a wildcard (staging), the target's zone is still refused",
+	["x.example.com", "example.com", "blog.acme.com"].map((x) => "problem" in customHostProblem(x, { target: "customers.example.com" })),
+	[true, true, false],
+);
 check("reserved hosts (app, primary, fixed hosts) are refused", "problem" in customHostProblem("app.other.org", { ...opts, reserved: ["app.other.org"] }), true);
 check("active: no error kept", domainFromCloudflare({ status: "active", ssl: { status: "active" }, verification_errors: ["old"] }, "a.b", "t.c").error, undefined);
 

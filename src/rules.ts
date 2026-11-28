@@ -544,7 +544,10 @@ export function customHostProblem(input: unknown, opts: { wildcard?: string; tar
 	}
 	const labels = host.split(".");
 	if (host.length > 253 || labels.length < 2 || !labels.every((l) => LABEL.test(l)) || !/^(?:[a-z]{2,63}|xn--[a-z0-9-]+)$/.test(labels.at(-1)!)) return invalid;
-	const ours = [opts.wildcard, opts.target, "workers.dev", "localhost"].filter((d): d is string => !!d);
+	// The target's zone too (`customers.example.com` -> `example.com`): a deploy without a wildcard (staging) must still refuse
+	// hostnames of the platform zone. Cloudflare accepts them as custom hostnames, but they belong to us.
+	const zone = opts.target.split(".").length > 2 ? opts.target.split(".").slice(1).join(".") : opts.target;
+	const ours = [opts.wildcard, opts.target, zone, "workers.dev", "localhost"].filter((d): d is string => !!d);
 	if (ours.some((d) => host === d || host.endsWith(`.${d}`)) || opts.reserved?.includes(host)) return { problem: t("api.domain.ours") };
 	return { host };
 }
