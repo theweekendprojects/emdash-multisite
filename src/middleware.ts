@@ -273,17 +273,17 @@ export async function onRequest(context: Ctx, next: Next): Promise<Response> {
 	// The body can be read only once: peek at a clone before the route consumes it. Only content saves need it.
 	const body = edit && edit !== "always" ? await context.request.clone().json().catch(() => null) : null;
 	const response = await handle(context, next);
-	if (edit && response.status >= 200 && response.status < 300 && touchesPublicPage(edit, body)) {
-		const sites = sitesConfig();
-		if (sites) {
-			const site = resolveSite(context.url.hostname, sites);
-			after(async () => void (await purgeSiteCache(site)));
-		}
+	// The site `handle` decided, not a second resolve: a custom host's entry can change in between (another request's lookup).
+	const site = siteOfRequest.get(context.request);
+	if (site && edit && response.status >= 200 && response.status < 300 && touchesPublicPage(edit, body)) {
+		after(async () => void (await purgeSiteCache(site)));
 	}
-	if (!context.request.headers.has(EDGE_REQUEST_HEADER)) return response;
-	const sites = sitesConfig();
-	return sites ? tagSite(response, method, resolveSite(context.url.hostname, sites)) : response;
+	if (!context.request.headers.has(EDGE_REQUEST_HEADER) || !site) return response;
+	return tagSite(response, method, site);
 }
+
+/** The site each request was resolved to, set once at the top of `handle`. */
+const siteOfRequest = new WeakMap<Request, string>();
 
 async function handle(context: Ctx, next: Next): Promise<Response> {
 	// Renders that fill the edge cache must not trust per-isolate memos of site existence / state / theme (see registry.ts).
@@ -293,12 +293,15 @@ async function handle(context: Ctx, next: Next): Promise<Response> {
 	const state = scopeState();
 	state.primary = sites.primary;
 	// A host the config does not know is a connected custom domain or nothing: never fall back to the primary site, or a stray
-	// or half-removed domain would show (and cache) the control plane. The lookup also fills what resolveSite reads below.
+	// or half-removed domain would show (and cache) the control plane. The lookup also fills what resolveSite reads elsewhere.
+	let custom: string | null = null;
 	if (!configuredHost(context.url.hostname, sites)) {
 		await warm();
-		if (!(await lookupHost(context.url.hostname, fresh))) return notFoundPage();
+		custom = await lookupHost(context.url.hostname, fresh);
+		if (!custom) return notFoundPage();
 	}
-	const site = resolveSite(context.url.hostname, sites);
+	const site = custom ?? resolveSite(context.url.hostname, sites);
+	siteOfRequest.set(context.request, site);
 
 	return runAsSite(site, async () => {
 		if (fresh) forgetSiteSettings();
@@ -358,6 +361,8 @@ async function handle(context: Ctx, next: Next): Promise<Response> {
 			const userId = await sessionUserId(context);
 			if (!userId) return json({ code: "UNAUTHORIZED" }, 401);
 			if (slug === sites.primary || !(await canManage(userId, slug, sites.primary))) return json({ code: "FORBIDDEN" }, 403);
+			// Every write calls the Cloudflare API, whose rate limit the whole account shares. Own key, so it does not spend site creations.
+			if (method !== "GET" && (await overLimit("CREATE_LIMITER", `domains:${userId}`))) return tooMany();
 			const reply = (r: Awaited<ReturnType<typeof addDomain>>, okStatus = 200) =>
 				r.ok ? json({ host: r.host, ...r.row }, okStatus) : json({ code: r.code, message: r.message }, r.status);
 			if (!rawHost && method === "GET") {
@@ -366,7 +371,6 @@ async function handle(context: Ctx, next: Next): Promise<Response> {
 			}
 			if (!rawHost && method === "POST") {
 				if (await readSiteState(slug)) return json({ code: "SITE_INACTIVE" }, 409);
-				if (await overLimit("CREATE_LIMITER", userId)) return tooMany();
 				const body = (await context.request.json().catch(() => null)) as { hostname?: unknown } | null;
 				return reply(await addDomain(slug, body?.hostname, sites, { userId, staff: await isStaff(userId) }), 201);
 			}

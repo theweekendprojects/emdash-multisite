@@ -1,7 +1,7 @@
 import { Kysely, type Dialect } from "kysely";
 import { currentSite, siteDialect } from "./dialect.ts";
 import { activeSite, scopeState } from "./scope.ts";
-import { resolveSite, shardOf, type SitesConfig } from "./sites.ts";
+import { configuredHost, resolveSite, shardOf, type SitesConfig } from "./sites.ts";
 
 /** Config the wrapped descriptor hands to its runtime entrypoint. */
 export interface TenancyConfig<InnerConfig = unknown> {
@@ -79,10 +79,10 @@ export function makeRuntime<InnerConfig>(createInner: (config: InnerConfig) => D
 			// Core also asks for a scoped db with a fixed internal URL (`withEmDashRuntime`, cron
 			// events). That URL says nothing about the site, so use the site the outer middleware
 			// already set for this request; only a real request URL is resolved by hostname.
-			const site =
-				opts.url.hostname.endsWith(".emdash.internal") && currentSite()
-					? currentSite()!
-					: resolveSite(opts.url.hostname, config.sites);
+			// A custom domain likewise: the middleware resolved it (and answered 404 if unknown) and runs the request as that site.
+			const fromMiddleware =
+				opts.url.hostname.endsWith(".emdash.internal") || !configuredHost(opts.url.hostname, config.sites) ? currentSite() : undefined;
+			const site = fromMiddleware ?? resolveSite(opts.url.hostname, config.sites);
 			let db = perSite.get(site);
 			if (!db) {
 				db = new Kysely<unknown>({ dialect: siteDialect(innerFor(config, site), () => site, config.sites.primary) });

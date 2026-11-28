@@ -300,23 +300,23 @@ interface DomainView {
 /** Connect, check and remove a custom domain of one site. The records come from Cloudflare; the server does all the checks. */
 function Domains(props: { slug: string; name: string; onDone: () => void }) {
 	const [state, setState] = React.useState(null as null | { target: string; max: number; domains: DomainView[] });
-	const [failed, setFailed] = React.useState(false);
+	const [failed, setFailed] = React.useState("" as "" | MessageKey);
 	const [host, setHost] = React.useState("");
 	const [busy, setBusy] = React.useState(false);
 	const [note, setNote] = React.useState("");
 	const base = `/api/multisite/sites/${props.slug}/domains`;
 	const load = React.useCallback(async () => {
-		const r = await api(base);
-		if (!r.ok) return setFailed(true);
+		const r = await api(base).catch(() => ({ ok: false, status: 0, body: null }));
+		if (!r.ok) return setFailed(r.status === 403 ? "account.domain.forbidden" : "account.domain.failed");
 		setState(r.body);
 	}, [base]);
 	React.useEffect(() => void load(), [load]);
-	if (failed) return h("div", null, h("p", { role: "alert" }, txt("account.domain.forbidden")), h(Button, { variant: "outline", onPress: props.onDone }, txt("account.domain.back")));
+	if (failed) return h("div", null, h("p", { role: "alert" }, txt(failed)), h(Button, { variant: "outline", onPress: props.onDone }, txt("account.domain.back")));
 	if (!state) return h(SitesSkeleton);
 	const act = async (call: () => Promise<{ ok: boolean; body: any }>, done: (body: any) => string) => {
 		setBusy(true);
 		setNote("");
-		const r = await call();
+		const r = await call().catch(() => ({ ok: false, body: null }));
 		setBusy(false);
 		setNote(r.ok ? done(r.body) : r.body?.message || txt("account.domain.failed"));
 		if (r.ok) {

@@ -530,7 +530,7 @@ const LABEL = /^(?!-)[a-z0-9-]{1,63}(?<!-)$/;
  * punycode, and refuses anything that is not a public hostname we may hand to Cloudflare: IPs, single labels, ports, wildcards,
  * our own zone (`wildcard` and its subdomains), the CNAME target, workers.dev and localhost. Returns the normalized host or a message.
  */
-export function customHostProblem(input: unknown, opts: { wildcard?: string; target: string }): { host: string } | { problem: string } {
+export function customHostProblem(input: unknown, opts: { wildcard?: string; target: string; reserved?: readonly string[] }): { host: string } | { problem: string } {
 	const invalid = { problem: t("api.domain.invalid") };
 	if (typeof input !== "string" || !input.trim() || input.length > 300 || input.includes("*")) return invalid;
 	let host: string;
@@ -545,7 +545,7 @@ export function customHostProblem(input: unknown, opts: { wildcard?: string; tar
 	const labels = host.split(".");
 	if (host.length > 253 || labels.length < 2 || !labels.every((l) => LABEL.test(l)) || !/^(?:[a-z]{2,63}|xn--[a-z0-9-]+)$/.test(labels.at(-1)!)) return invalid;
 	const ours = [opts.wildcard, opts.target, "workers.dev", "localhost"].filter((d): d is string => !!d);
-	if (ours.some((d) => host === d || host.endsWith(`.${d}`))) return { problem: t("api.domain.ours") };
+	if (ours.some((d) => host === d || host.endsWith(`.${d}`)) || opts.reserved?.includes(host)) return { problem: t("api.domain.ours") };
 	return { host };
 }
 
@@ -568,7 +568,7 @@ export interface DomainRow {
  * Map Cloudflare's custom hostname object to our row fields. `target` is the CNAME target. Only TXT validation is used (ownership
  * and certificate), so a dangling CNAME alone never proves ownership.
  */
-export function domainFromCloudflare(cf: unknown, host: string, target: string): Pick<DomainRow, "status" | "records" | "error"> {
+export function domainFromCloudflare(cf: unknown, host: string, target: string, wasActive = false): Pick<DomainRow, "status" | "records" | "error"> {
 	const o = (cf ?? {}) as {
 		status?: string;
 		verification_errors?: string[];
@@ -579,7 +579,10 @@ export function domainFromCloudflare(cf: unknown, host: string, target: string):
 	const own = o.ownership_verification;
 	if (own?.name && own.value) records.push({ type: (own.type ?? "txt").toUpperCase(), name: own.name, value: own.value });
 	for (const r of o.ssl?.validation_records ?? []) if (r.txt_name && r.txt_value) records.push({ type: "TXT", name: r.txt_name, value: r.txt_value });
-	const active = o.status === "active" && o.ssl?.status === "active";
+	// Going live needs both. Once live, only a terminal state takes it offline: Cloudflare reports transient states during a
+	// redeploy (`active_redeploying`) and certificate renewal, and dropping the domain then would 404 a working site.
+	const terminal = ["moved", "deleted", "blocked"].includes(o.status ?? "") || ["expired", "deleted", "validation_timed_out"].includes(o.ssl?.status ?? "");
+	const active = wasActive ? !terminal && !!o.status : o.status === "active" && o.ssl?.status === "active";
 	const error = active ? undefined : (o.verification_errors?.[0] ?? o.ssl?.validation_errors?.[0]?.message);
 	return { status: active ? "active" : "pending", records, ...(error ? { error } : {}) };
 }

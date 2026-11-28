@@ -447,7 +447,9 @@ What happens:
 
 - **Connect**: the hostname is checked (no IPs, ports, wildcards, platform hosts), must be free platform-wide and within
   `perSite`; it is registered with `ssl.method: "txt"`. The owner sees the CNAME plus Cloudflare's TXT records
-  (ownership and certificate). TXT only: a dangling CNAME alone never proves ownership.
+  (ownership and certificate). TXT only: a dangling CNAME alone never proves ownership. A domain still pending after a
+  day can be taken over by another site, so nobody can block a domain by adding it first. Writes (add, check, remove)
+  share a per-user limit on the `CREATE_LIMITER` binding under their own key.
 - **Live**: the cron (every tick, a few at a time) or **Check now** asks Cloudflare. When both the hostname and the
   certificate are active the row turns `active`, the site's `site:url` moves to the custom host (sitemap, robots,
   `llms.txt`, SEO) and the site's cached pages are purged. Active domains are re-checked every 6 hours; a lost CNAME stops
@@ -460,7 +462,9 @@ What happens:
 Limits: a bare apex (`acme.com`) works only where the customer's DNS can flatten a CNAME (Cloudflare, ALIAS/ANAME);
 proxying apexes with fixed IPs is a Cloudflare Enterprise add-on. Turnstile widgets list their allowed hostnames
 (Cloudflare caps the list), so a host using Turnstile on tenant pages must add each custom domain to its widget.
-The subdomain is not redirected to the custom domain yet (both answer). API (owner or staff, CSRF header on writes):
+The subdomain is not redirected to the custom domain yet (both answer). After a change of the public address, signed-in
+pages and plugin contexts can show the old `site:url` until the isolate recycles (cached public pages refill at once).
+Local dev on a LAN IP, a tunnel or `*.localhost` now needs that host in `primaryHosts` (unknown hosts get a 404). API (owner or staff, CSRF header on writes):
 `GET|POST /api/multisite/sites/<slug>/domains`, `POST .../domains/<host>/check`, `DELETE .../domains/<host>`.
 Self-check: `node --no-warnings scripts/domains.selfcheck.ts`.
 

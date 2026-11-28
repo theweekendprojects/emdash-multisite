@@ -47,13 +47,18 @@ export async function domainsEnabled(c: SitesConfig): Promise<boolean> {
 async function cf(d: Domains, method: string, path = "", body?: unknown): Promise<{ ok: boolean; status: number; result: unknown; error?: string }> {
 	const key = await token();
 	if (!key) return { ok: false, status: 503, result: null, error: "CF_SAAS_API_TOKEN is not set" };
-	const res = await fetch(`https://api.cloudflare.com/client/v4/zones/${d.zoneId}/custom_hostnames${path}`, {
-		method,
-		headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
-		...(body ? { body: JSON.stringify(body) } : {}),
-	});
-	const json = (await res.json().catch(() => null)) as { success?: boolean; result?: unknown; errors?: Array<{ message?: string }> } | null;
-	return { ok: res.ok && json?.success === true, status: res.status, result: json?.result ?? null, error: json?.errors?.[0]?.message };
+	try {
+		const res = await fetch(`https://api.cloudflare.com/client/v4/zones/${d.zoneId}/custom_hostnames${path}`, {
+			method,
+			headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+			...(body ? { body: JSON.stringify(body) } : {}),
+		});
+		const json = (await res.json().catch(() => null)) as { success?: boolean; result?: unknown; errors?: Array<{ message?: string }> } | null;
+		return { ok: res.ok && json?.success === true, status: res.status, result: json?.result ?? null, error: json?.errors?.[0]?.message };
+	} catch (error) {
+		// Network failure: answer like any other provider error instead of a raw 500.
+		return { ok: false, status: 502, result: null, error: String((error as Error)?.message ?? error) };
+	}
 }
 
 // ---- rows on the control plane ---------------------------------------------------------------------------------------------
@@ -141,7 +146,12 @@ export async function publicUrl(site: string, c: SitesConfig, domains?: Map<stri
 	return host ? `https://${host}` : siteUrl(site, c);
 }
 
-/** Point the tenant's `site:url` (sitemap, robots, llms.txt, SEO, plugins) at its public address, and drop its cached pages. */
+/**
+ * Point the tenant's `site:url` (sitemap, robots, llms.txt, SEO, plugins) at its public address, and drop its cached pages.
+ * ponytail: core's per-isolate site-settings memo and the plugin `ctx.site.url` snapshot are not dropped here (they are per site
+ * and this runs in a control-plane request). Cached public pages refill with the new value (fills drop the memo); signed-in
+ * renders and plugin contexts can show the old origin until the isolate recycles.
+ */
 async function syncCanonical(site: string, c: SitesConfig): Promise<void> {
 	const url = await publicUrl(site, c);
 	if (url) {
@@ -155,6 +165,9 @@ async function syncCanonical(site: string, c: SitesConfig): Promise<void> {
 
 // ---- owner actions ---------------------------------------------------------------------------------------------------------
 
+const TAKEOVER_AFTER_MS = 24 * 3_600_000;
+const notFound = (r: { status: number; error?: string }) => r.status === 404 || /not found|does not exist/i.test(r.error ?? "");
+
 export type DomainResult = { ok: true; host: string; row: DomainRow } | { ok: false; status: number; code: string; message: string };
 const fail = (status: number, code: string, message: string): DomainResult => ({ ok: false, status, code, message });
 
@@ -162,11 +175,22 @@ const fail = (status: number, code: string, message: string): DomainResult => ({
 export async function addDomain(site: string, input: unknown, c: SitesConfig, actor: { userId: string; staff: boolean }): Promise<DomainResult> {
 	const d = c.domains;
 	if (!d) return fail(404, "NOT_CONFIGURED", t("api.domain.unavailable"));
-	const checked = customHostProblem(input, { wildcard: c.wildcard, target: d.target });
+	const reserved = [...Object.keys(c.hosts ?? {}), ...(c.primaryHosts ?? []), ...(c.appUrl ? [new URL(c.appUrl).hostname] : [])].map(normalizeHost);
+	const checked = customHostProblem(input, { wildcard: c.wildcard, target: d.target, reserved });
 	if ("problem" in checked) return fail(400, "INVALID_DOMAIN", checked.problem);
 	const host = checked.host;
+	if (!(await readOrgs()).some((o) => o.slug === site)) return fail(404, "NOT_FOUND", t("api.domain.notFound"));
 	const all = await allDomains();
-	if (all.has(host)) return fail(409, "DOMAIN_TAKEN", t("api.domain.taken"));
+	const existing = all.get(host);
+	if (existing) {
+		// A domain that was never proven (still pending after a day) can be taken over, so nobody can squat a domain by adding
+		// it first. A live one cannot: its owner proved control with the TXT records.
+		const stale = existing.status === "pending" && Date.now() - Date.parse(existing.createdAt) > TAKEOVER_AFTER_MS;
+		if (existing.site === site || !stale) return fail(409, "DOMAIN_TAKEN", t("api.domain.taken"));
+		if (existing.cfId) await cf(d, "DELETE", `/${existing.cfId}`);
+		all.delete(host);
+		log("domain.taken_over", { host, from: existing.site, to: site });
+	}
 	if ([...all.values()].filter((r) => r.site === site).length >= (d.perSite ?? 1)) return fail(409, "DOMAIN_LIMIT", t("api.domain.limit", { max: d.perSite ?? 1 }));
 	if (d.paidOnly && !actor.staff) {
 		const owner = (await readOrgs()).find((o) => o.slug === site)?.ownerUserId;
@@ -177,7 +201,8 @@ export async function addDomain(site: string, input: unknown, c: SitesConfig, ac
 		log("domain.add_failed", { site, host, status: created.status, error: created.error });
 		return fail(502, "PROVIDER_ERROR", t("api.domain.providerFailed", { reason: created.error ?? String(created.status) }));
 	}
-	const id = (created.result as { id?: string } | null)?.id ?? "";
+	const id = (created.result as { id?: string } | null)?.id;
+	if (!id) return fail(502, "PROVIDER_ERROR", t("api.domain.providerFailed", { reason: "no id" }));
 	// Pending until a check confirms both statuses: activation goes through checkDomain, which also moves site:url.
 	const row: DomainRow = { site, cfId: id, createdAt: new Date().toISOString(), ...domainFromCloudflare(created.result, host, d.target), status: "pending" };
 	await writeRow(host, row);
@@ -192,9 +217,21 @@ export async function checkDomain(site: string, host: string, c: SitesConfig): P
 	const row = await readRow(host);
 	if (row?.site !== site) return fail(404, "NOT_FOUND", t("api.domain.notFound"));
 	const got = await cf(d, "GET", `/${row.cfId}`);
-	if (!got.ok) return fail(502, "PROVIDER_ERROR", t("api.domain.providerFailed", { reason: got.error ?? String(got.status) }));
 	const now = new Date().toISOString();
-	const seen = domainFromCloudflare(got.result, host, d.target);
+	if (!got.ok) {
+		const reason = got.error ?? String(got.status);
+		// Gone at Cloudflare (deleted by hand): stop serving it. Other failures only record the attempt, so the cron moves on to
+		// the next domain instead of retrying the same broken ones on every tick.
+		const lost = notFound(got);
+		const next: DomainRow = { ...row, checkedAt: now, error: reason, ...(lost ? { status: "pending" as const } : {}) };
+		await writeRow(host, next);
+		if (lost && row.status === "active") {
+			log("domain.lost", { site: row.site, host, reason });
+			await syncCanonical(row.site, c);
+		}
+		return fail(502, "PROVIDER_ERROR", t("api.domain.providerFailed", { reason }));
+	}
+	const seen = domainFromCloudflare(got.result, host, d.target, row.status === "active");
 	const next: DomainRow = { ...row, ...seen, checkedAt: now };
 	if (!seen.error) delete next.error;
 	if (next.status === "active" && row.status !== "active") next.verifiedAt = now;
@@ -212,7 +249,7 @@ export async function removeDomain(site: string, host: string, c: SitesConfig): 
 	if (row?.site !== site) return fail(404, "NOT_FOUND", t("api.domain.notFound"));
 	if (c.domains && row.cfId) {
 		const gone = await cf(c.domains, "DELETE", `/${row.cfId}`);
-		if (!gone.ok && gone.status !== 404) return fail(502, "PROVIDER_ERROR", t("api.domain.providerFailed", { reason: gone.error ?? String(gone.status) }));
+		if (!gone.ok && !notFound(gone)) return fail(502, "PROVIDER_ERROR", t("api.domain.providerFailed", { reason: gone.error ?? String(gone.status) }));
 	}
 	await deleteRow(host);
 	log("domain.removed", { site: row.site, host });
@@ -220,15 +257,17 @@ export async function removeDomain(site: string, host: string, c: SitesConfig): 
 	return { ok: true, host, row };
 }
 
-/** Purge of a site: disconnect all its domains. Errors are logged, not thrown, so a provider hiccup never blocks the purge. */
+/**
+ * Purge of a site: disconnect all its domains. Never blocks the purge: a failed Cloudflare delete is logged with the id so staff
+ * can delete the hostname by hand (otherwise it stays billed and a later re-add fails).
+ */
 export async function removeSiteDomains(site: string, c: SitesConfig | undefined): Promise<void> {
 	for (const [host, row] of await siteDomains(site)) {
-		try {
-			if (c?.domains && row.cfId) await cf(c.domains, "DELETE", `/${row.cfId}`);
-			await deleteRow(host);
-		} catch (error) {
-			log("domain.purge_failed", { site, host, error: String(error) });
+		if (c?.domains && row.cfId) {
+			const gone = await cf(c.domains, "DELETE", `/${row.cfId}`);
+			if (!gone.ok && !notFound(gone)) log("domain.purge_failed", { site, host, cfId: row.cfId, error: gone.error ?? String(gone.status) });
 		}
+		await deleteRow(host).catch((error) => log("domain.purge_failed", { site, host, error: String(error) }));
 	}
 }
 

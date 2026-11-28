@@ -52,6 +52,14 @@ check("active needs BOTH the hostname and the certificate", [
 	domainFromCloudflare({ status: "pending", ssl: { status: "active" } }, "a.b", "t.c").status,
 	domainFromCloudflare(null, "a.b", "t.c").status,
 ], ["active", "pending", "pending", "pending"]);
+check("once live, transient states keep it live, terminal ones take it offline", [
+	domainFromCloudflare({ status: "active_redeploying", ssl: { status: "active" } }, "a.b", "t.c", true).status,
+	domainFromCloudflare({ status: "active", ssl: { status: "pending_validation" } }, "a.b", "t.c", true).status,
+	domainFromCloudflare({ status: "moved", ssl: { status: "active" } }, "a.b", "t.c", true).status,
+	domainFromCloudflare({ status: "active", ssl: { status: "expired" } }, "a.b", "t.c", true).status,
+	domainFromCloudflare(null, "a.b", "t.c", true).status,
+], ["active", "active", "pending", "pending", "pending"]);
+check("reserved hosts (app, primary, fixed hosts) are refused", "problem" in customHostProblem("app.other.org", { ...opts, reserved: ["app.other.org"] }), true);
 check("active: no error kept", domainFromCloudflare({ status: "active", ssl: { status: "active" }, verification_errors: ["old"] }, "a.b", "t.c").error, undefined);
 
 // ---- canonical host ----
