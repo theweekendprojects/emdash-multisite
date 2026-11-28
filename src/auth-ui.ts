@@ -347,7 +347,7 @@ function Domains(props: { slug: string; name: string; onDone: () => void }) {
 				h("strong", { style: { fontSize: 14 } }, txt("account.domain.recordsTitle")),
 				h("div", { style: { overflowX: "auto" } }, h("table", { style: { borderCollapse: "collapse", fontSize: 13, width: "100%" } },
 					h("thead", null, h("tr", null, ...["account.domain.type", "account.domain.name", "account.domain.value"].map((k) => h("th", { key: k, scope: "col", style: cell }, txt(k as MessageKey))))),
-					h("tbody", null, ...d.records.map((r: DomainView["records"][number]) => h("tr", { key: r.type + r.name },
+					h("tbody", null, ...d.records.map((r: DomainView["records"][number]) => h("tr", { key: `${r.type} ${r.name} ${r.value}` },
 						h("td", { style: cell }, r.type),
 						h("td", { style: cell }, h("code", { style: { userSelect: "all", overflowWrap: "anywhere" } }, r.name)),
 						h("td", { style: cell }, h("code", { style: { userSelect: "all", overflowWrap: "anywhere" } }, r.value))))))),
