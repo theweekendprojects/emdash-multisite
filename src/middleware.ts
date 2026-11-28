@@ -48,7 +48,8 @@ import { getDb } from "emdash/runtime";
 import { effectiveLimits, TEMPLATE_PREFIX, demoBannerHtml, demoGuard, isTemplateId, lostLimitRace, SIGNUP_PATH, emailDomainBlocked, DEFAULT_DELETE_GRACE_DAYS, DEFAULT_LIMITS, DEFAULT_POST_LOGIN_PATH, csrfOk, isPurgeDue, loginEntryRedirect, transition, type SiteState, type StateAction, createProblem, needsReconcile, effectiveTheme, isThemeRouteRequest, isThemed, themeFromMetadata, themeProblem, themeRoute } from "./rules.ts";
 import { isSiteId } from "./rewrite.ts";
 import { forgetSiteSettings, scopeState } from "./scope.ts";
-import { resolveSite, type SitesConfig } from "./sites.ts";
+import { configuredHost, normalizeHost, resolveSite, type SitesConfig } from "./sites.ts";
+import { addDomain, checkDomain, domainsEnabled, lookupHost, removeDomain, siteDomains } from "./domains.ts";
 
 /**
  * Outer middleware: runs BEFORE EmDash's own, and wraps the whole request in
@@ -291,6 +292,12 @@ async function handle(context: Ctx, next: Next): Promise<Response> {
 	if (!sites) return next();
 	const state = scopeState();
 	state.primary = sites.primary;
+	// A host the config does not know is a connected custom domain or nothing: never fall back to the primary site, or a stray
+	// or half-removed domain would show (and cache) the control plane. The lookup also fills what resolveSite reads below.
+	if (!configuredHost(context.url.hostname, sites)) {
+		await warm();
+		if (!(await lookupHost(context.url.hostname, fresh))) return notFoundPage();
+	}
 	const site = resolveSite(context.url.hostname, sites);
 
 	return runAsSite(site, async () => {
@@ -340,6 +347,33 @@ async function handle(context: Ctx, next: Next): Promise<Response> {
 			// the site's cached pages must go offline / change NOW, not at the TTL
 			await purgeSiteCache(slug);
 			return json({ state: result.next ?? "active" }, 200);
+		}
+
+		// Custom domains of one site (owner or staff): list, connect, check, disconnect. See domains.ts.
+		const domainApi = /^\/api\/multisite\/sites\/([a-z0-9-]+)\/domains(?:\/([a-z0-9.-]+?)(\/check)?)?$/.exec(pathname);
+		if (domainApi) {
+			const [, slug, rawHost, check] = domainApi as unknown as [string, string, string | undefined, string | undefined];
+			if (!(await domainsEnabled(sites))) return json({ code: "NOT_CONFIGURED" }, 404);
+			if (method !== "GET" && !csrfOk(context.request.headers, context.url.origin)) return forbidden();
+			const userId = await sessionUserId(context);
+			if (!userId) return json({ code: "UNAUTHORIZED" }, 401);
+			if (slug === sites.primary || !(await canManage(userId, slug, sites.primary))) return json({ code: "FORBIDDEN" }, 403);
+			const reply = (r: Awaited<ReturnType<typeof addDomain>>, okStatus = 200) =>
+				r.ok ? json({ host: r.host, ...r.row }, okStatus) : json({ code: r.code, message: r.message }, r.status);
+			if (!rawHost && method === "GET") {
+				const list = (await siteDomains(slug)).map(([host, r]) => ({ host, status: r.status, records: r.records, error: r.error ?? null, verifiedAt: r.verifiedAt ?? null }));
+				return json({ target: sites.domains!.target, max: sites.domains!.perSite ?? 1, domains: list }, 200);
+			}
+			if (!rawHost && method === "POST") {
+				if (await readSiteState(slug)) return json({ code: "SITE_INACTIVE" }, 409);
+				if (await overLimit("CREATE_LIMITER", userId)) return tooMany();
+				const body = (await context.request.json().catch(() => null)) as { hostname?: unknown } | null;
+				return reply(await addDomain(slug, body?.hostname, sites, { userId, staff: await isStaff(userId) }), 201);
+			}
+			const host = normalizeHost(rawHost ?? "");
+			if (check && method === "POST") return reply(await checkDomain(slug, host, sites));
+			if (!check && method === "DELETE") return reply(await removeDomain(slug, host, sites));
+			return json({ code: "METHOD_NOT_ALLOWED" }, 405);
 		}
 
 		// Purge a deleted site for good (staff). Normally the cron does this after the grace period.

@@ -19,6 +19,7 @@ import { backupSite, readLastBackups } from "./backup.ts";
 import { mediaBucket } from "./media-bucket.ts";
 import { syncRecentPasswords } from "./passwords.ts";
 import { purgeSite } from "./purge.ts";
+import { checkDueDomains } from "./domains.ts";
 import { readAllStates, readAllStatuses, warm } from "./registry.ts";
 import { DEFAULT_DELETE_GRACE_DAYS, backupDue, isPurgeDue, mayStartAnother } from "./rules.ts";
 import { scopeState } from "./scope.ts";
@@ -85,6 +86,13 @@ export function perSiteScheduled<T extends Scheduled>(base: T): T {
 					}
 				} catch (error) {
 					console.error("[multisite] reconcile failed:", error);
+				}
+				// Custom domains: a few pending ones go live, a few active ones are re-checked (a removed CNAME stops being served).
+				try {
+					const cfg = sitesConfig();
+					if (cfg?.domains) await runAsSite(scopeState().primary, async () => void (await checkDueDomains(cfg, new Set((await readAllStates()).keys()))));
+				} catch (error) {
+					console.error("[multisite] domain check failed:", error);
 				}
 				for (const site of await sitesToSweep()) {
 					// The base handler hands its work to ctx.waitUntil; collect it so each

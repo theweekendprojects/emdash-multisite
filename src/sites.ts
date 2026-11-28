@@ -36,6 +36,25 @@ export interface SitesConfig {
 	accountTab?: boolean;
 	/** Public address of the app (account, my sites), e.g. `https://app.example.com`. Used for links back from a site's admin. */
 	appUrl?: string;
+	/**
+	 * Extra hostnames that serve the primary site (besides the `wildcard` apex, `appUrl`'s host, localhost and `*.workers.dev`).
+	 * Any other host that is not configured and not a connected custom domain gets a 404, never the primary site.
+	 */
+	primaryHosts?: string[];
+	/**
+	 * Custom domains through Cloudflare for SaaS (see `domains.ts`). Owners connect `blog.acme.com` by adding a CNAME to `target`;
+	 * the Worker needs a `CF_SAAS_API_TOKEN` secret (Custom Hostnames edit on `zoneId`), otherwise the feature stays hidden.
+	 */
+	domains?: {
+		/** Cloudflare zone id of the platform domain (32 hex characters). */
+		zoneId: string;
+		/** The zone's fallback origin, the CNAME target customers point at, e.g. `customers.example.com`. */
+		target: string;
+		/** Custom domains per site. Default 1. */
+		perSite?: number;
+		/** Only owners with an active paid plan (and staff) may connect a domain. Default false. */
+		paidOnly?: boolean;
+	};
 	/** Days a deleted site stays restorable before its data is purged. Default 14. */
 	deleteGraceDays?: number;
 	/** Where users land after signing in or up on the control plane. Defaults to `/sites`. */
@@ -87,6 +106,11 @@ export function assertSitesConfig(c: SitesConfig): void {
 	for (const [host, id] of Object.entries(c.hosts ?? {})) {
 		if (!isSiteId(id)) throw new Error(`[multisite] invalid site id for ${host}: ${id}`);
 	}
+	if (c.domains !== undefined) {
+		if (!/^[a-f0-9]{32}$/.test(c.domains.zoneId ?? "")) throw new Error("[multisite] domains.zoneId must be a Cloudflare zone id (32 hex characters)");
+		if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(c.domains.target ?? "")) throw new Error("[multisite] domains.target must be a hostname like customers.example.com");
+		if (c.domains.perSite !== undefined && (!Number.isInteger(c.domains.perSite) || c.domains.perSite < 1)) throw new Error("[multisite] domains.perSite must be at least 1");
+	}
 	if (c.shards !== undefined) {
 		if (!Array.isArray(c.shards) || !c.shards.every((b) => typeof b === "string" && BINDING_NAME.test(b))) {
 			throw new Error("[multisite] shards must be D1 binding names like DB_SHARD_1");
@@ -106,19 +130,46 @@ export function shardOf(_site: string, _c: SitesConfig): string | undefined {
 	return undefined;
 }
 
+/** Lowercase, drop the port and a trailing dot, so `Acme.com.:443` and `acme.com` are one host. The edge cache key uses the same rule. */
+export function normalizeHost(h: string): string {
+	return h.toLowerCase().replace(/:\d+$/, "").replace(/\.$/, "");
+}
+
+// Active custom domains seen by this isolate (host -> site). Filled and emptied by `lookupHost` (domains.ts), which the middleware
+// awaits before anything else, so the synchronous `resolveSite` below (also called by the runtime and the cache tagging) sees the
+// same answer for the rest of the request. On globalThis: a module variable would be duplicated across bundle chunks.
+const CUSTOM_HOSTS = Symbol.for("emdash-multisite:custom-hosts");
+export const customHostMap = (): Map<string, string> => ((globalThis as Record<symbol, unknown>)[CUSTOM_HOSTS] ??= new Map()) as Map<string, string>;
+
+/** Hosts that serve the primary site: the wildcard apex, `appUrl`'s host, `primaryHosts`, localhost and `*.workers.dev` previews. */
+export function isPrimaryHost(hostname: string, c: SitesConfig): boolean {
+	const host = normalizeHost(hostname);
+	if (host === c.wildcard || c.hosts?.[host] === c.primary || c.primaryHosts?.map(normalizeHost).includes(host)) return true;
+	if (c.appUrl && host === new URL(c.appUrl).hostname) return true;
+	// workers.dev hosts can only be this Worker's own preview URLs, never a customer domain.
+	return host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host.endsWith(".workers.dev");
+}
+
+/** Does the build-time config alone decide this host (exact `hosts`, a valid wildcard subdomain, or a primary host)? */
+export function configuredHost(hostname: string, c: SitesConfig): boolean {
+	const host = normalizeHost(hostname);
+	if (c.hosts?.[host] || isPrimaryHost(host, c)) return true;
+	return !!c.wildcard && host.endsWith(`.${c.wildcard}`) && isSiteId(host.slice(0, -(c.wildcard.length + 1)));
+}
+
 /**
- * Hostname -> site id. Unknown hosts (localhost, workers.dev previews) fall
- * back to the primary site, which is what a single-site install does anyway.
+ * Hostname -> site id: exact `hosts`, then the wildcard, then an active custom domain this isolate has looked up. Anything else
+ * returns the primary; the middleware answers 404 for such hosts before this matters (see `configuredHost`).
  */
 export function resolveSite(hostname: string, c: SitesConfig): string {
-	const host = hostname.toLowerCase().replace(/:\d+$/, "");
+	const host = normalizeHost(hostname);
 	const exact = c.hosts?.[host];
 	if (exact) return exact;
 	if (c.wildcard && host.endsWith(`.${c.wildcard}`)) {
 		const label = host.slice(0, -(c.wildcard.length + 1));
 		if (isSiteId(label)) return label;
 	}
-	return c.primary;
+	return customHostMap().get(host) ?? c.primary;
 }
 
 /**

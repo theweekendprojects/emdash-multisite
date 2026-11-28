@@ -520,3 +520,74 @@ export function isTableOfSite(name: string, slug: string): boolean {
 	return rest === "" || /^_(?:data|idx|content|docsize|config)$/.test(rest);
 }
 
+// ---- custom domains ----------------------------------------------------------
+/** Options key of a connected custom domain (on the control plane): `multisite:host:<hostname>`. */
+export const HOST_KEY_PREFIX = "multisite:host:";
+const LABEL = /^(?!-)[a-z0-9-]{1,63}(?<!-)$/;
+
+/**
+ * Check a hostname an owner wants to connect. Accepts a pasted URL (`https://Blog.Acme.com/`), converts an international name to
+ * punycode, and refuses anything that is not a public hostname we may hand to Cloudflare: IPs, single labels, ports, wildcards,
+ * our own zone (`wildcard` and its subdomains), the CNAME target, workers.dev and localhost. Returns the normalized host or a message.
+ */
+export function customHostProblem(input: unknown, opts: { wildcard?: string; target: string }): { host: string } | { problem: string } {
+	const invalid = { problem: t("api.domain.invalid") };
+	if (typeof input !== "string" || !input.trim() || input.length > 300 || input.includes("*")) return invalid;
+	let host: string;
+	try {
+		const raw = input.trim();
+		const url = new URL(/^[a-z]+:\/\//i.test(raw) ? raw : `https://${raw}`);
+		if (url.port || url.username || url.password) return invalid;
+		host = url.hostname.toLowerCase().replace(/\.$/, "");
+	} catch {
+		return invalid;
+	}
+	const labels = host.split(".");
+	if (host.length > 253 || labels.length < 2 || !labels.every((l) => LABEL.test(l)) || !/^(?:[a-z]{2,63}|xn--[a-z0-9-]+)$/.test(labels.at(-1)!)) return invalid;
+	const ours = [opts.wildcard, opts.target, "workers.dev", "localhost"].filter((d): d is string => !!d);
+	if (ours.some((d) => host === d || host.endsWith(`.${d}`))) return { problem: t("api.domain.ours") };
+	return { host };
+}
+
+/** A connected domain as stored on the control plane. `active` = Cloudflare reports both the hostname and its certificate active. */
+export interface DomainRow {
+	site: string;
+	status: "pending" | "active";
+	/** Cloudflare custom hostname id. */
+	cfId: string;
+	/** DNS records the owner must add (the CNAME, then Cloudflare's TXT records). */
+	records: Array<{ type: string; name: string; value: string }>;
+	createdAt: string;
+	verifiedAt?: string;
+	checkedAt?: string;
+	/** Cloudflare's latest complaint, shown to the owner while pending. */
+	error?: string;
+}
+
+/**
+ * Map Cloudflare's custom hostname object to our row fields. `target` is the CNAME target. Only TXT validation is used (ownership
+ * and certificate), so a dangling CNAME alone never proves ownership.
+ */
+export function domainFromCloudflare(cf: unknown, host: string, target: string): Pick<DomainRow, "status" | "records" | "error"> {
+	const o = (cf ?? {}) as {
+		status?: string;
+		verification_errors?: string[];
+		ownership_verification?: { type?: string; name?: string; value?: string };
+		ssl?: { status?: string; validation_records?: Array<{ txt_name?: string; txt_value?: string }>; validation_errors?: Array<{ message?: string }> };
+	};
+	const records: DomainRow["records"] = [{ type: "CNAME", name: host, value: target }];
+	const own = o.ownership_verification;
+	if (own?.name && own.value) records.push({ type: (own.type ?? "txt").toUpperCase(), name: own.name, value: own.value });
+	for (const r of o.ssl?.validation_records ?? []) if (r.txt_name && r.txt_value) records.push({ type: "TXT", name: r.txt_name, value: r.txt_value });
+	const active = o.status === "active" && o.ssl?.status === "active";
+	const error = active ? undefined : (o.verification_errors?.[0] ?? o.ssl?.validation_errors?.[0]?.message);
+	return { status: active ? "active" : "pending", records, ...(error ? { error } : {}) };
+}
+
+/**
+ * The address a site is known by: its oldest active custom domain, else its platform address. `domains` = the site's rows.
+ */
+export function canonicalHost(domains: Array<[string, DomainRow]>): string | null {
+	const active = domains.filter(([, d]) => d.status === "active").sort((a, b) => (a[1].verifiedAt ?? "").localeCompare(b[1].verifiedAt ?? ""));
+	return active[0]?.[0] ?? null;
+}

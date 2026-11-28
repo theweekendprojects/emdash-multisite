@@ -7,7 +7,8 @@ import { isStaff } from "./fleet.ts";
 import { getLocale, t, type Locale } from "./i18n.ts";
 import { billingEnabled, isEmailVerified, readActivePlan, readAllStates, readAllStatuses, readOrgs, readSiteTheme, resolveLimits } from "./registry.ts";
 import { effectiveTheme, needsReconcile, slugProblem, switchSummary, themeFromMetadata, type SiteStatus } from "./rules.ts";
-import { siteUrl, type SitesConfig } from "./sites.ts";
+import { type SitesConfig } from "./sites.ts";
+import { allDomains, domainsEnabled, publicUrl } from "./domains.ts";
 
 export interface MySite {
 	slug: string;
@@ -36,6 +37,8 @@ export interface ConsoleState {
 	staff: boolean;
 	/** Does the platform offer more than one theme? (Shows the Appearance action.) */
 	themed: boolean;
+	/** Custom domains are available (configured and the Cloudflare token is set). Shows the Domain action. */
+	domains: boolean;
 	/** Sites owned vs. the cap (`max` null = no cap). The cap is the user's PLAN cap. */
 	owned: number;
 	max: number | null;
@@ -48,7 +51,7 @@ export interface ConsoleState {
 }
 
 export async function consoleState(userId: string, config: SitesConfig): Promise<ConsoleState> {
-	const [orgs, statuses, states, emailVerified, staff, plan, limits, canUpgrade] = await Promise.all([
+	const [orgs, statuses, states, emailVerified, staff, plan, limits, canUpgrade, domains] = await Promise.all([
 		readOrgs(),
 		readAllStatuses(),
 		readAllStates(),
@@ -57,7 +60,9 @@ export async function consoleState(userId: string, config: SitesConfig): Promise
 		readActivePlan(userId),
 		resolveLimits(userId, config.limits),
 		billingEnabled(),
+		domainsEnabled(config),
 	]);
+	const connected = domains ? await allDomains() : undefined;
 	const now = Date.now();
 	const sites: MySite[] = [];
 	for (const org of orgs) {
@@ -69,7 +74,7 @@ export async function consoleState(userId: string, config: SitesConfig): Promise
 		const live = config.themes ? await readSiteTheme(org.slug) : null;
 		const themeId = config.themes ? effectiveTheme(live ?? themeFromMetadata(org.metadata), config.themes, config.defaultTheme) : "";
 		const st = statuses.get(org.slug);
-		const url = siteUrl(org.slug, config);
+		const url = await publicUrl(org.slug, config, connected ?? new Map());
 		sites.push({
 			slug: org.slug,
 			name: org.name,
@@ -90,6 +95,7 @@ export async function consoleState(userId: string, config: SitesConfig): Promise
 		emailVerified,
 		staff,
 		themed: Object.keys(config.themes ?? {}).length > 1,
+		domains,
 		owned: sites.filter((s) => s.role === "owner").length,
 		// The user's PLAN cap, not the static config cap, so "N of M used" is true.
 		max: limits.sitesPerUser ?? null,

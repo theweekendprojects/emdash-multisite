@@ -6,6 +6,20 @@ All notable changes to this project are documented here. The format is based on
 contain breaking changes).
 
 ## [Unreleased]
+### Added
+- **Custom domains** (#12). Owners connect `blog.acme.com` from the Sites tab; Cloudflare for SaaS issues the
+  certificate. New `SitesConfig.domains` (`zoneId`, `target`, `perSite`, `paidOnly`) and the Worker secret
+  `CF_SAAS_API_TOKEN`; without the token the feature is hidden. Rows live in the control plane's `options`
+  (`multisite:host:<hostname>`), the cron activates and re-checks them, `site:url` follows the active domain, purge
+  removes them. See README "Custom domains".
+- `SitesConfig.primaryHosts`: extra hostnames that serve the primary site.
+### Changed
+- **Unknown hosts get a 404 instead of the primary site** (#15). Only the `wildcard` apex, `appUrl`'s host,
+  `primaryHosts`, `hosts` entries mapped to the primary, localhost and `*.workers.dev` serve the control plane. A host
+  that used to reach the primary through the fallback (another domain routed to the Worker, `a.b.<wildcard>`) now gets
+  a `no-store` 404: add it to `primaryHosts` if that was intended.
+- The site resolver and the edge cache share one host normalization (`normalizeHost`, now also dropping a trailing dot
+  in `resolveSite`).
 
 ## [0.8.3] - 2026-11-25
 

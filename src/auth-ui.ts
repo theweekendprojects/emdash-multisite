@@ -44,6 +44,8 @@ interface Me {
 	sites: MySite[];
 	emailVerified: boolean;
 	themed: boolean;
+	/** Custom domains are available on this platform. */
+	domains?: boolean;
 	staff: boolean;
 	owned: number;
 	max: number | null;
@@ -289,7 +291,82 @@ function ChangeLook(props: { slug: string; onDone: () => void }) {
 			h(Button, { variant: "outline", isDisabled: busy, onPress: props.onDone }, txt("account.look.back"))));
 }
 
-function SiteCard(props: { s: MySite; me: Me; look?: Look; reload: () => void; onLook: (slug: string) => void }) {
+interface DomainView {
+	host: string;
+	status: "pending" | "active";
+	records: Array<{ type: string; name: string; value: string }>;
+	error: string | null;
+}
+/** Connect, check and remove a custom domain of one site. The records come from Cloudflare; the server does all the checks. */
+function Domains(props: { slug: string; name: string; onDone: () => void }) {
+	const [state, setState] = React.useState(null as null | { target: string; max: number; domains: DomainView[] });
+	const [failed, setFailed] = React.useState(false);
+	const [host, setHost] = React.useState("");
+	const [busy, setBusy] = React.useState(false);
+	const [note, setNote] = React.useState("");
+	const base = `/api/multisite/sites/${props.slug}/domains`;
+	const load = React.useCallback(async () => {
+		const r = await api(base);
+		if (!r.ok) return setFailed(true);
+		setState(r.body);
+	}, [base]);
+	React.useEffect(() => void load(), [load]);
+	if (failed) return h("div", null, h("p", { role: "alert" }, txt("account.domain.forbidden")), h(Button, { variant: "outline", onPress: props.onDone }, txt("account.domain.back")));
+	if (!state) return h(SitesSkeleton);
+	const act = async (call: () => Promise<{ ok: boolean; body: any }>, done: (body: any) => string) => {
+		setBusy(true);
+		setNote("");
+		const r = await call();
+		setBusy(false);
+		setNote(r.ok ? done(r.body) : r.body?.message || txt("account.domain.failed"));
+		if (r.ok) {
+			setHost("");
+			load();
+		}
+	};
+	const add = (e: Event) => {
+		e.preventDefault();
+		if (host.trim()) act(() => post(base, { hostname: host.trim() }), () => txt("account.domain.added"));
+	};
+	const check = (d: DomainView) =>
+		act(() => post(`${base}/${d.host}/check`, {}), (b) => (b?.status === "active" ? txt("account.domain.connected", { host: d.host }) : txt("account.domain.notYet")));
+	const remove = (d: DomainView) => {
+		if (confirm(txt("account.domain.removeConfirm", { host: d.host })))
+			act(() => api(`${base}/${d.host}`, { method: "DELETE", headers: { "x-emdash-request": "1" } }), () => txt("account.domain.removed"));
+	};
+	const cell = { padding: "6px 8px", borderBottom: "1px solid rgba(127,127,127,.25)", textAlign: "left", verticalAlign: "top" } as const;
+	return h("div", { style: { display: "grid", gap: 16, maxWidth: 760 } },
+		h("div", null, h("h2", { style: { margin: 0 } }, txt("account.domain.title", { name: props.name })),
+			h("p", { style: muted }, txt("account.domain.intro")),
+			h("p", { style: { ...muted, fontSize: 12 } }, txt("account.domain.apexNote"))),
+		...state.domains.map((d: DomainView) => h(Card, { key: d.host }, h(Card.Content, { style: { display: "grid", gap: 10 } },
+			h("div", { style: { display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center", flexWrap: "wrap" } },
+				h("strong", { style: { overflowWrap: "anywhere" } }, d.host),
+				h(Chip, { size: "sm", variant: "soft", color: d.status === "active" ? "success" : "warning" }, d.status === "active" ? txt("account.domain.live") : txt("account.domain.waiting"))),
+			d.status === "active" ? null : h("div", { style: { display: "grid", gap: 6 } },
+				h("strong", { style: { fontSize: 14 } }, txt("account.domain.recordsTitle")),
+				h("div", { style: { overflowX: "auto" } }, h("table", { style: { borderCollapse: "collapse", fontSize: 13, width: "100%" } },
+					h("thead", null, h("tr", null, ...["account.domain.type", "account.domain.name", "account.domain.value"].map((k) => h("th", { key: k, scope: "col", style: cell }, txt(k as MessageKey))))),
+					h("tbody", null, ...d.records.map((r: DomainView["records"][number]) => h("tr", { key: r.type + r.name },
+						h("td", { style: cell }, r.type),
+						h("td", { style: cell }, h("code", { style: { userSelect: "all", overflowWrap: "anywhere" } }, r.name)),
+						h("td", { style: cell }, h("code", { style: { userSelect: "all", overflowWrap: "anywhere" } }, r.value))))))),
+				d.error ? h("p", { style: { ...muted, color: "#b45309" } }, d.error) : null),
+			h("div", { style: { display: "flex", gap: 8, flexWrap: "wrap" } },
+				d.status === "active" ? null : h(Button, { size: "sm", variant: "primary", isDisabled: busy, onPress: () => check(d) }, txt("account.domain.check")),
+				h(Button, { size: "sm", variant: "ghost", isDisabled: busy, onPress: () => remove(d) }, txt("account.domain.remove")))))),
+		state.domains.length < state.max
+			? h("form", { onSubmit: add, style: { display: "grid", gap: 8, maxWidth: 520 } },
+					h("label", { style: { display: "grid", gap: 4 } }, h("strong", null, txt("account.domain.input")),
+						h(Input, { value: host, "aria-label": txt("account.domain.input"), placeholder: txt("account.domain.placeholder"), maxLength: 253, autoComplete: "off", spellCheck: false, fullWidth: true,
+							onChange: (e: any) => setHost(e.target.value) })),
+					h("div", null, h(Button, { type: "submit", variant: "primary", isDisabled: busy || !host.trim() }, txt("account.domain.add"))))
+			: h("p", { style: muted }, txt("account.domain.limitReached")),
+		h("p", { role: "status", "aria-live": "polite", style: muted }, note),
+		h("div", null, h(Button, { variant: "outline", isDisabled: busy, onPress: props.onDone }, txt("account.domain.back"))));
+}
+
+function SiteCard(props: { s: MySite; me: Me; look?: Look; reload: () => void; onLook: (slug: string) => void; onDomains: (slug: string) => void }) {
 	const { s, me, look } = props;
 	const [busy, setBusy] = React.useState(false);
 	const suspended = s.state === "suspended";
@@ -317,6 +394,7 @@ function SiteCard(props: { s: MySite; me: Me; look?: Look; reload: () => void; o
 				s.canRetry ? h(Button, { variant: "primary", isDisabled: busy, onPress: () => run(() => post(`/api/multisite/sites/${s.slug}/retry`, {}), txt("account.card.retryFailed")) }, txt("account.card.retry")) : null),
 			h("div", { style: { display: "flex", gap: 4, flexWrap: "wrap" } },
 				live && me.themed && (s.role === "owner" || me.staff) ? h(Button, { size: "sm", variant: "ghost", onPress: () => props.onLook(s.slug) }, txt("account.card.changeLook")) : null,
+				live && me.domains && (s.role === "owner" || me.staff) ? h(Button, { size: "sm", variant: "ghost", onPress: () => props.onDomains(s.slug) }, txt("account.card.domain")) : null,
 				s.role === "owner"
 					? h(Button, { size: "sm", variant: "ghost", isDisabled: busy, onPress: () => {
 							if (confirm(txt("account.card.deleteConfirm", { name: s.name })))
@@ -372,6 +450,7 @@ function SitesTab() {
 	const back = () => { clean(); setView({ kind: "list" }); load(); };
 	if (view.kind === "new") return h(Wizard, { me, looks, onDone: back });
 	if (view.kind === "look" && view.slug) return h(ChangeLook, { slug: view.slug, onDone: back });
+	if (view.kind === "domains" && view.slug) return h(Domains, { slug: view.slug, name: me.sites.find((x: MySite) => x.slug === view.slug)?.name ?? view.slug, onDone: back });
 	const full = me.max !== null && me.owned >= me.max;
 	return h("div", { style: { display: "grid", gap: 16 } },
 		h("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" } },
@@ -388,7 +467,7 @@ function SitesTab() {
 					h("h3", { style: { margin: 0 } }, txt("account.list.emptyTitle")), h("p", { style: muted }, txt("account.list.emptyText")),
 					me.emailVerified ? h(Button, { variant: "primary", onPress: () => setView({ kind: "new" }) }, txt("account.list.createFirst")) : null))
 			: h("div", { style: grid(300) },
-					...me.sites.map((s: MySite) => h(SiteCard, { key: s.slug, s, me, look: looks.find((t: Look) => t.id === s.themeId), reload: load, onLook: (slug: string) => setView({ kind: "look", slug }) }))));
+					...me.sites.map((s: MySite) => h(SiteCard, { key: s.slug, s, me, look: looks.find((t: Look) => t.id === s.themeId), reload: load, onLook: (slug: string) => setView({ kind: "look", slug }), onDomains: (slug: string) => setView({ kind: "domains", slug }) }))));
 }
 
 export const sitesPlugin = createAuthPlugin("multisite-sites", () => ({

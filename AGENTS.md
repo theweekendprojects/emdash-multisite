@@ -84,6 +84,7 @@ EmDash's modules in the *build output* via Vite.
 | `src/middleware.ts` | `onRequest` outer middleware: hostname→site, org-create guard+glue, status route. |
 | `src/orgs.ts` | `slugProblem`, `createSiteForOrg`, `parseCreatedOrg`, `readStatus`, `RESERVED_SITE_IDS`, `ORG_CREATE_PATH`. |
 | `src/provision.ts` | `provisionSite(db, siteId)` / `provisionWith` — run core migrations as a site. |
+| `src/domains.ts` | Custom domains: `multisite:host:<host>` rows, `lookupHost` (memo that fills `customHostMap`), Cloudflare Custom Hostnames calls, add/check/remove, cron re-check, `site:url` sync. Pure rules (`customHostProblem`, `domainFromCloudflare`, `canonicalHost`) are in `rules.ts`. |
 | `src/i18n.ts` | Message catalog for every user-facing string: `t`, `tn` (plural), `tHtml`, `messagesFor(prefix)` for client scripts; `resolveLocale`/`setLocale`. No request input. |
 | `src/i18n-fr.ts` | French catalog (same keys and placeholders as English, checked by the i18n self-check). |
 | `src/locale.ts` | `initLocale()`: sets the deployment's locale once per isolate (`SitesConfig.locale` → Astro `i18n.defaultLocale` → `en`). Called by the middleware and the admin plugin. |
@@ -341,6 +342,15 @@ test Worker.
 Append nothing here per session — update `emdash-plan/product/single-db-multisite.md`'s discussion
 log instead. Keep this file about the code and its gotchas.
 
+- **Unknown hosts 404, they never fall back to the primary.** `configuredHost()` (sites.ts) decides from config alone;
+  anything else must be an ACTIVE custom domain (`lookupHost`, awaited at the top of `handle`) or the request ends with
+  a `no-store` 404. `lookupHost` also fills `customHostMap()`, which the SYNCHRONOUS `resolveSite` reads; the runtime
+  (`createRequestScopedDb`) and the cache tagging call `resolveSite` later in the same request, so they agree. Do not
+  call `resolveSite` for a custom host before the middleware ran its lookup. Primary hosts: `wildcard` apex, `appUrl`
+  host, `primaryHosts`, localhost, `*.workers.dev` (preview URLs can only be ours).
+- **Custom domains are served only when Cloudflare says active**, and only TXT validation is used (`ssl.method: "txt"`)
+  so a dangling CNAME cannot be claimed by another tenant. The `*/*` Worker route must never be added before a version
+  with the unknown-host 404 is deployed.
 - **Code that runs INSIDE a tenant's request (a plugin route in the site's admin) must still reach the
   control plane.** `activeSite()` prefers the request's own site over `runAsSite`, so a control-plane read
   from there silently read the tenant's tables ("no matching organization"). `registry.ts` `controlDb()`

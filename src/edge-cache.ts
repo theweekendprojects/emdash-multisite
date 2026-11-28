@@ -23,10 +23,8 @@ export const siteTag = (site: string) => `site:${site}`;
 const PUBLIC_FILES = /^\/(?:llms\.txt|rss\.xml|robots\.txt|sitemap(?:-[^/]+)?\.xml)$/;
 const CACHEABLE_TYPE = /^(?:text\/(?:html|plain|xml)|application\/(?:xml|rss\+xml))/;
 
-/** Lowercase, drop the port and a trailing dot, so `Acme.com.:443` and `acme.com` share one entry. */
-export function normalizeHost(h: string): string {
-	return h.toLowerCase().replace(/:\d+$/, "").replace(/\.$/, "");
-}
+/** One host rule for the cache key and the site resolver (`Acme.com.:443` and `acme.com` share one entry). */
+export { normalizeHost } from "./sites.ts";
 
 /** Anonymous = no Authorization, and no cookies except the privacy plugin's consent cookie (`c15t*`). Anything else counts as signed in. */
 export function isAnonymous(headers: Headers): boolean {

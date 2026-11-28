@@ -21,3 +21,4 @@ jobs:
       - run: node --no-warnings scripts/handoff.selfcheck.ts
       - run: node --no-warnings scripts/fleet.selfcheck.ts
       - run: node --no-warnings scripts/clone.selfcheck.ts
+      - run: node --no-warnings scripts/domains.selfcheck.ts

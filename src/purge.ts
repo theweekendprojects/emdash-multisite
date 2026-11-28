@@ -10,6 +10,8 @@ import { controlDb, forgetKnownSite, forgetSiteState, readSiteState } from "./re
 import { isTableOfSite, STATE_KEY_PREFIX } from "./rules.ts";
 import { scopeState } from "./scope.ts";
 import { purgeSiteMedia } from "./media-bucket.ts";
+import { removeSiteDomains } from "./domains.ts";
+import { sitesConfig } from "./config.ts";
 
 const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
 const ORG_COLLECTIONS = ["members", "invitations", "teams", "teamMembers", "organizationRoles"];
@@ -81,6 +83,8 @@ export async function purgeSite(slug: string): Promise<{ dropped: number; remain
 		if (remaining) return { dropped, remaining };
 		// Uploaded files and backups (shared bucket, one key prefix per site).
 		await purgeSiteMedia(slug);
+		// Custom domains: at Cloudflare (stops the certificate and the bill) and their rows.
+		await removeSiteDomains(slug, sitesConfig());
 		// Organization and its members/invitations/teams on the control plane.
 		const orgs = await sql<{ id: string; data: string }>`SELECT id, data FROM _plugin_storage WHERE collection = 'organizations'`.execute(db);
 		const org = orgs.rows.find((r) => {

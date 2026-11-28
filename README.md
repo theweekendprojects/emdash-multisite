@@ -176,10 +176,13 @@ That's the whole integration: install + three wires. No plugin entry, no EmDash 
 | `themes` | `Record<id, { name, description?, seed? }>` | Themes a new site can pick. Each `seed` is an EmDash seed JSON applied when the site is created. Omit for a single theme (the host's bundled seed). |
 | `defaultTheme` | `string` | Preselected in the wizard and used when none is requested. Defaults to the first theme. |
 | `shards` | `string[]` | Extra D1 binding names that can hold sites, declared in `wrangler.jsonc` ahead of demand. `d1()` only, and never the main binding. **Groundwork:** every site still lives in the main database until shard assignment lands, so setting this changes nothing yet. |
+| `primaryHosts` | `string[]` | Extra hostnames that serve the primary site. The `wildcard` apex, `appUrl`'s host, localhost and `*.workers.dev` always do. |
+| `domains` | `{ zoneId, target, perSite?, paidOnly? }` | Custom domains through Cloudflare for SaaS. See [Custom domains](#custom-domains). |
 | `locale` | `string` | Language of the console, the account "Sites" tab, Fleet, each site's "Site" admin page, the status and handoff pages and the API error messages: `"en"` or `"fr"` (a tag like `"fr-FR"` is accepted). Defaults to the Astro/EmDash `i18n.defaultLocale`, then English. One language per deployment, set at build time: it is never negotiated from the request (no `Accept-Language`), so caching is unaffected. |
 
 Supported inner adapters: `d1({...})` (Cloudflare) and `sqlite({...})` (local/Node dev). Site ids
-are DNS labels: `^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$`. Unknown hostnames resolve to `primary`.
+are DNS labels: `^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$`. A hostname that is not configured, not a primary host and not a
+connected custom domain gets a 404 (`no-store`), never the primary site.
 
 ## The control-plane site vs tenant sites
 
@@ -193,15 +196,15 @@ are DNS labels: `^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$`. Unknown hostnames reso
 
 ## Routing / subdomains
 
-The middleware maps the request `Host` to a site: exact `hosts` first, then `wildcard`, else
-`primary`.
+The middleware maps the request `Host` to a site: exact `hosts` first, then `wildcard`, then a connected custom
+domain, else 404 (the primary only answers on its own hosts, see `primaryHosts`).
 
 - **Wildcard subdomains** (`acme.sites.example.com`): set up once — a `*.sites.example.com` DNS
   record + a Worker route. After that every new tenant subdomain needs **no** DNS/route/redeploy.
 - **`*.workers.dev` has no wildcard.** For preview deploys, map each hostname explicitly in `hosts`
   (and `wrangler versions upload --preview-alias <name>`).
-- **Custom domains** (`blog.acme.com`): add to `hosts`, then Cloudflare for SaaS Custom Hostnames
-  (not built here; a later step).
+- **Custom domains** (`blog.acme.com`): connected by the owner at runtime, see [Custom domains](#custom-domains). A
+  fixed `hosts` entry still works for a domain you route yourself.
 
 ## Provisioning a site
 
@@ -423,6 +426,43 @@ Before a site's runtime starts, the middleware checks the site has tables (`site
 created, or was purged, answers 404 and creates nothing. Without this, wildcard DNS would let a request for any subdomain
 create ~90 tables. The answer is remembered per isolate (15 s for a known site, 10 s for an unknown one). Check:
 `multisite-smoke/scripts/unknown-site-check.mjs`.
+
+## Custom domains
+
+An owner connects `blog.acme.com` from the Sites tab (**Domain** on the site card). Cloudflare for SaaS issues the
+certificate and routes the traffic; the package keeps the host -> site rows and the canonical address.
+
+Set up once (Cloudflare dashboard, the platform zone):
+
+1. An originless proxied record for the CNAME target, for example `customers AAAA 100::`, and set it as the zone's
+   **fallback origin** (SSL/TLS > Custom Hostnames).
+2. A Worker route `*/*` to the Worker (keep the existing routes). Custom-hostname traffic enters the zone and matches it.
+3. An API token that can only edit Custom Hostnames on that zone, as the Worker secret `CF_SAAS_API_TOKEN`.
+4. `domains: { zoneId, target: "customers.example.com", perSite: 1, paidOnly: true }` in `SitesConfig`.
+
+Without the token the feature stays hidden, so the config can ship first. Deploy the package version with the unknown-host
+404 before adding the `*/*` route: an older version would serve the control plane on any connected host.
+
+What happens:
+
+- **Connect**: the hostname is checked (no IPs, ports, wildcards, platform hosts), must be free platform-wide and within
+  `perSite`; it is registered with `ssl.method: "txt"`. The owner sees the CNAME plus Cloudflare's TXT records
+  (ownership and certificate). TXT only: a dangling CNAME alone never proves ownership.
+- **Live**: the cron (every tick, a few at a time) or **Check now** asks Cloudflare. When both the hostname and the
+  certificate are active the row turns `active`, the site's `site:url` moves to the custom host (sitemap, robots,
+  `llms.txt`, SEO) and the site's cached pages are purged. Active domains are re-checked every 6 hours; a lost CNAME stops
+  being served and `site:url` moves back.
+- **Remove**: deleted at Cloudflare and in the registry, `site:url` moves back, cache purged. Purging a site removes
+  all its domains.
+- **Serving**: one indexed `options` read per host per minute per isolate (10 s for a miss). The platform subdomain keeps
+  working; "Open admin" still goes there (cookies are per host).
+
+Limits: a bare apex (`acme.com`) works only where the customer's DNS can flatten a CNAME (Cloudflare, ALIAS/ANAME);
+proxying apexes with fixed IPs is a Cloudflare Enterprise add-on. Turnstile widgets list their allowed hostnames
+(Cloudflare caps the list), so a host using Turnstile on tenant pages must add each custom domain to its widget.
+The subdomain is not redirected to the custom domain yet (both answer). API (owner or staff, CSRF header on writes):
+`GET|POST /api/multisite/sites/<slug>/domains`, `POST .../domains/<host>/check`, `DELETE .../domains/<host>`.
+Self-check: `node --no-warnings scripts/domains.selfcheck.ts`.
 
 ## Public sign-up per site
 Whether visitors can register is a setting of each site: "Allow new sign-ups" (`emdash-better-auth` 0.11.0, in the site's
