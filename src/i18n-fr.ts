@@ -171,7 +171,6 @@ export const fr: Record<MessageKey, string> = {
 	"account.domain.forbidden": "Vous ne pouvez pas modifier le domaine de ce site.",
 	"account.domain.back": "Retour",
 	"account.domain.limitReached": "Ce site a déjà tous les domaines possibles.",
-	"account.domain.cardLive": "Domaine : {host}",
 	"account.domain.cardWaiting": "Domaine : {host} (en attente du DNS)",
 	"account.domain.planRequired": "Les domaines personnalisés font partie des offres payantes.",
 	"account.domain.upgrade": "Passer à une offre payante",

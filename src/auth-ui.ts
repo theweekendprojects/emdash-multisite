@@ -443,8 +443,9 @@ function SiteCard(props: { s: MySite; me: Me; look?: Look; reload: () => void; o
 					h("p", { style: { ...muted, overflowWrap: "anywhere" } }, (s.url ?? s.slug).replace(/^https?:\/\//, ""))),
 				h(Chip, { size: "sm", color: chip[1], variant: "soft" }, chip[0])),
 			suspended ? h("p", { style: { color: "#dc2626", margin: 0, fontSize: 14 } }, txt("account.card.pausedText")) : null,
-			...(s.domains ?? []).map((d) => h("p", { key: d.host, style: { ...muted, overflowWrap: "anywhere" } },
-				d.status === "active" ? txt("account.domain.cardLive", { host: d.host }) : txt("account.domain.cardWaiting", { host: d.host }))),
+			// The main address is the line above; only a domain that still needs its DNS records is worth a reminder here.
+			...(s.domains ?? []).filter((d) => d.status !== "active").map((d) => h("p", { key: d.host, style: { ...muted, color: "#b45309", overflowWrap: "anywhere" } },
+				txt("account.domain.cardWaiting", { host: d.host }))),
 			s.error ? h("p", { style: { color: "#dc2626", margin: 0, fontSize: 14 } }, s.error) : null,
 			h("div", { style: { display: "flex", gap: 8, flexWrap: "wrap" } },
 				live ? h("a", { href: adminLink(s.slug, "/_emdash/admin"), target: "_blank", rel: "noopener", className: linkBtn("primary") }, txt("account.card.edit")) : null,

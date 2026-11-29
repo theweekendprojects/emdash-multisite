@@ -190,7 +190,6 @@ const en = {
 	"account.domain.forbidden": "You cannot change this site’s domain.",
 	"account.domain.back": "Back",
 	"account.domain.limitReached": "This site has all the domains it can have.",
-	"account.domain.cardLive": "Domain: {host}",
 	"account.domain.cardWaiting": "Domain: {host} (waiting for DNS)",
 	"account.domain.planRequired": "Custom domains are part of the paid plans.",
 	"account.domain.upgrade": "Upgrade",
