@@ -39,6 +39,7 @@ interface MySite {
 	adminUrl: string | null;
 	canRetry: boolean;
 	error?: string;
+	domains?: Array<{ host: string; status: "pending" | "active" }>;
 }
 interface Me {
 	sites: MySite[];
@@ -294,12 +295,45 @@ function ChangeLook(props: { slug: string; onDone: () => void }) {
 interface DomainView {
 	host: string;
 	status: "pending" | "active";
+	primary: boolean;
 	records: Array<{ type: string; name: string; value: string }>;
 	error: string | null;
 }
-/** Connect, check and remove a custom domain of one site. The records come from Cloudflare; the server does all the checks. */
+interface DomainsState {
+	target: string;
+	max: number;
+	domains: DomainView[];
+	planRequired?: boolean;
+	upgradeUrl?: string | null;
+}
+const DOMAIN_COLUMNS: MessageKey[] = ["account.domain.type", "account.domain.name", "account.domain.value"];
+/** Cloudflare's complaint, said plainly: which record is missing. */
+function domainError(raw: string): string {
+	if (/cname/i.test(raw)) return txt("account.domain.errCname");
+	if (/txt|ownership|verification token|acme|challenge/i.test(raw)) return txt("account.domain.errTxt");
+	return txt("account.domain.errOther", { reason: raw });
+}
+/** `www.acme.com` <-> `acme.com`: the partner a visitor may type instead. */
+const wwwPartner = (host: string) => (host.startsWith("www.") ? host.slice(4) : `www.${host}`);
+
+/** A value the owner pastes into their DNS provider, with a copy button. */
+function Copyable(props: { value: string; what: string }) {
+	const [done, setDone] = React.useState(false);
+	const copy = async () => {
+		try {
+			await navigator.clipboard.writeText(props.value);
+			setDone(true);
+			setTimeout(() => setDone(false), 1500);
+		} catch {}
+	};
+	return h("span", { style: { display: "inline-flex", gap: 6, alignItems: "center", flexWrap: "wrap" } },
+		h("code", { style: { userSelect: "all", overflowWrap: "anywhere" } }, props.value),
+		h(Button, { size: "sm", variant: "ghost", "aria-label": txt("account.domain.copyLabel", { what: props.what }), onPress: copy }, done ? txt("account.domain.copied") : txt("account.domain.copy")));
+}
+
+/** Connect, check, choose the main address and remove the custom domains of one site. The server does every check. */
 function Domains(props: { slug: string; name: string; onDone: () => void }) {
-	const [state, setState] = React.useState(null as null | { target: string; max: number; domains: DomainView[] });
+	const [state, setState] = React.useState(null as null | DomainsState);
 	const [failed, setFailed] = React.useState("" as "" | MessageKey);
 	const [host, setHost] = React.useState("");
 	const [busy, setBusy] = React.useState(false);
@@ -324,44 +358,66 @@ function Domains(props: { slug: string; name: string; onDone: () => void }) {
 			load();
 		}
 	};
+	const connect = (name: string) => act(() => post(base, { hostname: name }), () => txt("account.domain.added"));
 	const add = (e: Event) => {
 		e.preventDefault();
-		if (host.trim()) act(() => post(base, { hostname: host.trim() }), () => txt("account.domain.added"));
+		if (host.trim()) connect(host.trim());
 	};
 	const check = (d: DomainView) =>
-		act(() => post(`${base}/${d.host}/check`, {}), (b) => (b?.status === "active" ? txt("account.domain.connected", { host: d.host }) : txt("account.domain.notYet")));
+		act(() => post(`${base}/${d.host}/check`, {}), (b) => (b?.status === "active" ? txt("account.domain.connected", { host: d.host }) : b?.error ? domainError(b.error) : txt("account.domain.notYet")));
+	const makePrimary = (d: DomainView) => act(() => post(`${base}/${d.host}/primary`, {}), () => txt("account.domain.madePrimary", { host: d.host }));
 	const remove = (d: DomainView) => {
 		if (confirm(txt("account.domain.removeConfirm", { host: d.host })))
 			act(() => api(`${base}/${d.host}`, { method: "DELETE", headers: { "x-emdash-request": "1" } }), () => txt("account.domain.removed"));
 	};
 	const cell = { padding: "6px 8px", borderBottom: "1px solid rgba(127,127,127,.25)", textAlign: "left", verticalAlign: "top" } as const;
+	const room = state.domains.length < state.max;
+	// One domain connected and room for its www (or bare) partner: offer it, so both addresses reach the site.
+	const partner = room && state.domains.length === 1 ? wwwPartner(state.domains[0]!.host) : null;
+	const liveCount = state.domains.filter((d: DomainView) => d.status === "active").length;
 	return h("div", { style: { display: "grid", gap: 16, maxWidth: 760 } },
 		h("div", null, h("h2", { style: { margin: 0 } }, txt("account.domain.title", { name: props.name })),
-			h("p", { style: muted }, txt("account.domain.intro")),
-			h("p", { style: { ...muted, fontSize: 12 } }, txt("account.domain.apexNote"))),
+			h("p", { style: muted }, txt("account.domain.intro"))),
+		state.planRequired
+			? h(Card, null, h(Card.Content, { style: { display: "grid", gap: 8, justifyItems: "start" } },
+					h("p", { style: { margin: 0 } }, txt("account.domain.planRequired")),
+					state.upgradeUrl ? h("a", { href: state.upgradeUrl, className: linkBtn("primary") }, txt("account.domain.upgrade")) : null))
+			: null,
 		...state.domains.map((d: DomainView) => h(Card, { key: d.host }, h(Card.Content, { style: { display: "grid", gap: 10 } },
 			h("div", { style: { display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center", flexWrap: "wrap" } },
 				h("strong", { style: { overflowWrap: "anywhere" } }, d.host),
-				h(Chip, { size: "sm", variant: "soft", color: d.status === "active" ? "success" : "warning" }, d.status === "active" ? txt("account.domain.live") : txt("account.domain.waiting"))),
+				h("span", { style: { display: "inline-flex", gap: 6 } },
+					d.primary && liveCount > 1 ? h(Chip, { size: "sm", variant: "soft", color: "accent" }, txt("account.domain.primary")) : null,
+					h(Chip, { size: "sm", variant: "soft", color: d.status === "active" ? "success" : "warning" }, d.status === "active" ? txt("account.domain.live") : txt("account.domain.waiting")))),
 			d.status === "active" ? null : h("div", { style: { display: "grid", gap: 6 } },
 				h("strong", { style: { fontSize: 14 } }, txt("account.domain.recordsTitle")),
 				h("div", { style: { overflowX: "auto" } }, h("table", { style: { borderCollapse: "collapse", fontSize: 13, width: "100%" } },
-					h("thead", null, h("tr", null, ...["account.domain.type", "account.domain.name", "account.domain.value"].map((k) => h("th", { key: k, scope: "col", style: cell }, txt(k as MessageKey))))),
+					h("thead", null, h("tr", null, ...DOMAIN_COLUMNS.map((k) => h("th", { key: k, scope: "col", style: cell }, txt(k))))),
 					h("tbody", null, ...d.records.map((r: DomainView["records"][number]) => h("tr", { key: `${r.type} ${r.name} ${r.value}` },
 						h("td", { style: cell }, r.type),
-						h("td", { style: cell }, h("code", { style: { userSelect: "all", overflowWrap: "anywhere" } }, r.name)),
-						h("td", { style: cell }, h("code", { style: { userSelect: "all", overflowWrap: "anywhere" } }, r.value))))))),
-				d.error ? h("p", { style: { ...muted, color: "#b45309" } }, d.error) : null),
+						h("td", { style: cell }, h(Copyable, { value: r.name, what: `${r.type} ${txt("account.domain.name")}` })),
+						h("td", { style: cell }, h(Copyable, { value: r.value, what: `${r.type} ${txt("account.domain.value")}` }))))))),
+				h("p", { style: { ...muted, fontSize: 12 } }, txt("account.domain.cloudflareNote")),
+				d.host.split(".").length === 2 ? h("p", { style: { ...muted, fontSize: 12 } }, txt("account.domain.providersNote")) : null,
+				d.error ? h("p", { role: "status", style: { ...muted, color: "#b45309" } }, domainError(d.error)) : null),
 			h("div", { style: { display: "flex", gap: 8, flexWrap: "wrap" } },
 				d.status === "active" ? null : h(Button, { size: "sm", variant: "primary", isDisabled: busy, onPress: () => check(d) }, txt("account.domain.check")),
+				d.status === "active" && !d.primary ? h(Button, { size: "sm", variant: "outline", isDisabled: busy, onPress: () => makePrimary(d) }, txt("account.domain.makePrimary")) : null,
 				h(Button, { size: "sm", variant: "ghost", isDisabled: busy, onPress: () => remove(d) }, txt("account.domain.remove")))))),
-		state.domains.length < state.max
+		liveCount > 1 ? h("p", { style: { ...muted, fontSize: 12 } }, txt("account.domain.primaryNote")) : null,
+		partner && !state.planRequired
+			? h(Card, null, h(Card.Content, { style: { display: "flex", gap: 10, alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" } },
+					h("span", { style: { fontSize: 14 } }, txt("account.domain.wwwSuggest", { host: partner })),
+					h(Button, { size: "sm", variant: "primary", isDisabled: busy, onPress: () => connect(partner) }, txt("account.domain.wwwAdd", { host: partner }))))
+			: null,
+		room && !state.planRequired
 			? h("form", { onSubmit: add, style: { display: "grid", gap: 8, maxWidth: 520 } },
 					h("label", { style: { display: "grid", gap: 4 } }, h("strong", null, txt("account.domain.input")),
 						h(Input, { value: host, "aria-label": txt("account.domain.input"), placeholder: txt("account.domain.placeholder"), maxLength: 253, autoComplete: "off", spellCheck: false, fullWidth: true,
 							onChange: (e: any) => setHost(e.target.value) })),
+					h("p", { style: { ...muted, fontSize: 12 } }, txt("account.domain.apexNote")),
 					h("div", null, h(Button, { type: "submit", variant: "primary", isDisabled: busy || !host.trim() }, txt("account.domain.add"))))
-			: h("p", { style: muted }, txt("account.domain.limitReached")),
+			: !room ? h("p", { style: muted }, txt("account.domain.limitReached")) : null,
 		h("p", { role: "status", "aria-live": "polite", style: muted }, note),
 		h("div", null, h(Button, { variant: "outline", isDisabled: busy, onPress: props.onDone }, txt("account.domain.back"))));
 }
@@ -387,6 +443,8 @@ function SiteCard(props: { s: MySite; me: Me; look?: Look; reload: () => void; o
 					h("p", { style: { ...muted, overflowWrap: "anywhere" } }, (s.url ?? s.slug).replace(/^https?:\/\//, ""))),
 				h(Chip, { size: "sm", color: chip[1], variant: "soft" }, chip[0])),
 			suspended ? h("p", { style: { color: "#dc2626", margin: 0, fontSize: 14 } }, txt("account.card.pausedText")) : null,
+			...(s.domains ?? []).map((d) => h("p", { key: d.host, style: { ...muted, overflowWrap: "anywhere" } },
+				d.status === "active" ? txt("account.domain.cardLive", { host: d.host }) : txt("account.domain.cardWaiting", { host: d.host }))),
 			s.error ? h("p", { style: { color: "#dc2626", margin: 0, fontSize: 14 } }, s.error) : null,
 			h("div", { style: { display: "flex", gap: 8, flexWrap: "wrap" } },
 				live ? h("a", { href: adminLink(s.slug, "/_emdash/admin"), target: "_blank", rel: "noopener", className: linkBtn("primary") }, txt("account.card.edit")) : null,
@@ -394,7 +452,7 @@ function SiteCard(props: { s: MySite; me: Me; look?: Look; reload: () => void; o
 				s.canRetry ? h(Button, { variant: "primary", isDisabled: busy, onPress: () => run(() => post(`/api/multisite/sites/${s.slug}/retry`, {}), txt("account.card.retryFailed")) }, txt("account.card.retry")) : null),
 			h("div", { style: { display: "flex", gap: 4, flexWrap: "wrap" } },
 				live && me.themed && (s.role === "owner" || me.staff) ? h(Button, { size: "sm", variant: "ghost", onPress: () => props.onLook(s.slug) }, txt("account.card.changeLook")) : null,
-				live && me.domains && (s.role === "owner" || me.staff) ? h(Button, { size: "sm", variant: "ghost", onPress: () => props.onDomains(s.slug) }, txt("account.card.domain")) : null,
+				live && me.domains && (s.role === "owner" || me.staff) ? h(Button, { size: "sm", variant: "outline", onPress: () => props.onDomains(s.slug) }, txt("account.card.domain")) : null,
 				s.role === "owner"
 					? h(Button, { size: "sm", variant: "ghost", isDisabled: busy, onPress: () => {
 							if (confirm(txt("account.card.deleteConfirm", { name: s.name })))

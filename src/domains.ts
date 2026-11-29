@@ -76,12 +76,14 @@ async function writeRow(host: string, row: DomainRow): Promise<void> {
 			ON CONFLICT(name) DO UPDATE SET value = excluded.value`.execute(db),
 	);
 	remember(host, row.status === "active" ? row.site : null);
+	canonicalMemo().clear();
 }
 
 async function deleteRow(host: string): Promise<void> {
 	const db = controlDb();
 	await runAsSite(scopeState().primary, () => sql`DELETE FROM options WHERE name = ${HOST_KEY_PREFIX + host}`.execute(db));
 	remember(host, null);
+	canonicalMemo().clear();
 }
 
 /** Every connected domain (any site), host -> row. */
@@ -139,6 +141,29 @@ export async function lookupHost(hostname: string, fresh = false): Promise<strin
 
 // ---- canonical address ---------------------------------------------------------------------------------------------------
 
+const CANONICAL = Symbol.for("emdash-multisite:canonical-host");
+type CanonicalMemo = Map<string, { host: string | null; expires: number }>;
+const canonicalMemo = (): CanonicalMemo => ((globalThis as Record<symbol, unknown>)[CANONICAL] ??= new Map()) as CanonicalMemo;
+
+/**
+ * The custom host a site's public pages live on, or null (no active domain). Asked on every public tenant request of a deploy with
+ * `domains` configured, so it is memoised per isolate for a minute (one prefix scan per site per minute); writes in this isolate
+ * drop the memo. `fresh` (a render that fills the edge cache) reads it again.
+ */
+export async function canonicalHostOf(site: string, fresh = false): Promise<string | null> {
+	const memo = canonicalMemo();
+	const hit = memo.get(site);
+	if (!fresh && hit && hit.expires > Date.now()) return hit.host;
+	try {
+		const host = canonicalHost(await siteDomains(site));
+		if (memo.size > 2000) memo.clear();
+		memo.set(site, { host, expires: Date.now() + HIT_TTL_MS });
+		return host;
+	} catch {
+		return null;
+	}
+}
+
 /** The site's public address: its oldest active custom domain, else `siteUrl`. */
 export async function publicUrl(site: string, c: SitesConfig, domains?: Map<string, DomainRow>): Promise<string | null> {
 	const rows = domains ? [...domains].filter(([, d]) => d.site === site) : await siteDomains(site);
@@ -192,10 +217,7 @@ export async function addDomain(site: string, input: unknown, c: SitesConfig, ac
 		log("domain.taken_over", { host, from: existing.site, to: site });
 	}
 	if ([...all.values()].filter((r) => r.site === site).length >= (d.perSite ?? 1)) return fail(409, "DOMAIN_LIMIT", t("api.domain.limit", { max: d.perSite ?? 1 }));
-	if (d.paidOnly && !actor.staff) {
-		const owner = (await readOrgs()).find((o) => o.slug === site)?.ownerUserId;
-		if (!owner || !(await readActivePlan(owner))) return fail(402, "PLAN_REQUIRED", t("api.domain.paidOnly"));
-	}
+	if (!actor.staff && !(await planAllowsDomains(site, c))) return fail(402, "PLAN_REQUIRED", t("api.domain.paidOnly"));
 	const created = await cf(d, "POST", "", { hostname: host, ssl: { method: "txt", type: "dv", settings: { min_tls_version: "1.2" } } });
 	if (!created.ok) {
 		log("domain.add_failed", { site, host, status: created.status, error: created.error });
@@ -269,6 +291,24 @@ export async function removeSiteDomains(site: string, c: SitesConfig | undefined
 		}
 		await deleteRow(host).catch((error) => log("domain.purge_failed", { site, host, error: String(error) }));
 	}
+}
+
+/** Make an active domain the site's main address: the others (and the platform subdomain) redirect to it. */
+export async function setPrimaryDomain(site: string, host: string, c: SitesConfig): Promise<DomainResult> {
+	const rows = await siteDomains(site);
+	const chosen = rows.find(([h]) => h === host)?.[1];
+	if (!chosen) return fail(404, "NOT_FOUND", t("api.domain.notFound"));
+	if (chosen.status !== "active") return fail(409, "DOMAIN_PENDING", t("api.domain.notLive"));
+	for (const [h, r] of rows) if (!!r.primary !== (h === host)) await writeRow(h, { ...r, primary: h === host });
+	await syncCanonical(site, c);
+	return { ok: true, host, row: { ...chosen, primary: true } };
+}
+
+/** May the owner of `site` connect domains on their plan? False only when `paidOnly` is set and the owner has no paid plan. */
+export async function planAllowsDomains(site: string, c: SitesConfig): Promise<boolean> {
+	if (!c.domains?.paidOnly) return true;
+	const owner = (await readOrgs()).find((o) => o.slug === site)?.ownerUserId;
+	return !!owner && !!(await readActivePlan(owner));
 }
 
 const RECHECK_ACTIVE_MS = 6 * 3_600_000;

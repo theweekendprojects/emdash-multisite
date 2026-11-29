@@ -29,6 +29,8 @@ export interface MySite {
 	adminUrl: string | null;
 	/** Provisioning needs a push (failed, or a run that died) and the user may trigger it. */
 	canRetry: boolean;
+	/** Connected custom domains (empty when the feature is off). */
+	domains: Array<{ host: string; status: "pending" | "active" }>;
 }
 
 export interface ConsoleState {
@@ -87,6 +89,7 @@ export async function consoleState(userId: string, config: SitesConfig): Promise
 			url,
 			adminUrl: url && !siteState ? `/sites/${org.slug}/open-admin` : null,
 			canRetry: !siteState && (me.role === "owner" || staff) && needsReconcile(st ?? null, now),
+			domains: [...(connected ?? [])].filter(([, d]) => d.site === org.slug).map(([host, d]) => ({ host, status: d.status })),
 		});
 	}
 	sites.sort((a, b) => a.name.localeCompare(b.name));

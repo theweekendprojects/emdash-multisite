@@ -13,6 +13,10 @@ contain breaking changes).
   (`multisite:host:<hostname>`), the cron activates and re-checks them, `site:url` follows the active domain, purge
   removes them. See README "Custom domains".
 - `SitesConfig.primaryHosts`: extra hostnames that serve the primary site.
+- **One public address per site**: with a live custom domain, the site's other hosts 301 to its main address for public
+  pages and crawler files (admin, API and auth are never redirected). Owners pick the main address (`.../primary`).
+- Domain screen: plan notice before the form, copy buttons, Cloudflare (DNS only) and bare-domain notes, an offer to
+  connect the `www`/bare partner, plain-language DNS errors, domain status on the site card.
 ### Changed
 - **Unknown hosts get a 404 instead of the primary site** (#15). Only the `wildcard` apex, `appUrl`'s host,
   `primaryHosts`, `hosts` entries mapped to the primary, localhost and `*.workers.dev` serve the control plane. A host

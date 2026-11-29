@@ -1,5 +1,5 @@
 /** Custom domains, pure parts (hostname rules, Cloudflare mapping, host resolution): `node --no-warnings scripts/domains.selfcheck.ts` */
-import { canonicalHost, customHostProblem, domainFromCloudflare, type DomainRow } from "../src/rules.ts";
+import { canonicalHost, canonicalRedirect, customHostProblem, domainFromCloudflare, type DomainRow } from "../src/rules.ts";
 import { assertSitesConfig, configuredHost, customHostMap, isPrimaryHost, normalizeHost, resolveSite, type SitesConfig } from "../src/sites.ts";
 let failed = 0;
 const check = (name: string, got: unknown, want: unknown) => {
@@ -71,6 +71,22 @@ check("active: no error kept", domainFromCloudflare({ status: "active", ssl: { s
 const row = (status: DomainRow["status"], verifiedAt?: string): DomainRow => ({ site: "acme", status, cfId: "x", records: [], createdAt: "2026-01-01", ...(verifiedAt ? { verifiedAt } : {}) });
 check("canonical: oldest active wins, pending ignored", canonicalHost([["new.acme.com", row("active", "2026-03-01")], ["p.acme.com", row("pending")], ["old.acme.com", row("active", "2026-02-01")]]), "old.acme.com");
 check("canonical: none active", canonicalHost([["p.acme.com", row("pending")]]), null);
+check("canonical: the owner's main address wins over the oldest", canonicalHost([["acme.com", row("active", "2026-02-01")], ["www.acme.com", { ...row("active", "2026-03-01"), primary: true }]]), "www.acme.com");
+check("canonical: a pending main address does not count", canonicalHost([["acme.com", row("active", "2026-02-01")], ["www.acme.com", { ...row("pending"), primary: true }]]), "acme.com");
+
+// ---- one public address per site (SEO) ----
+const go = (host: string, path: string, method = "GET") => canonicalRedirect(host, method, new URL(`https://${host}${path}`), "acme.com");
+check(
+	"other hosts' public pages and crawler files redirect, same path and query",
+	[go("acme.example.com", "/posts/x?p=2"), go("www.acme.com", "/"), go("www.acme.com", "/sitemap.xml"), go("www.acme.com", "/robots.txt"), go("www.acme.com", "/rss.xml", "HEAD")],
+	["https://acme.com/posts/x?p=2", "https://acme.com/", "https://acme.com/sitemap.xml", "https://acme.com/robots.txt", "https://acme.com/rss.xml"],
+);
+check(
+	"admin, API, auth, account, assets, writes and the canonical host itself never redirect",
+	[go("acme.example.com", "/_emdash/admin"), go("acme.example.com", "/api/auth/get-session"), go("acme.example.com", "/auth/sign-in"), go("acme.example.com", "/account"), go("acme.example.com", "/_astro/x.css"), go("acme.example.com", "/", "POST"), go("acme.com", "/")],
+	[null, null, null, null, null, null, null],
+);
+check("no custom domain: nothing redirects", canonicalRedirect("acme.example.com", "GET", new URL("https://acme.example.com/"), null), null);
 
 // ---- host resolution ----
 const c: SitesConfig = { primary: "main", wildcard: "example.com", appUrl: "https://example.com", primaryHosts: ["admin.example.org"] };

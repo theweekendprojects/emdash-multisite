@@ -563,6 +563,8 @@ export interface DomainRow {
 	createdAt: string;
 	verifiedAt?: string;
 	checkedAt?: string;
+	/** The owner picked this one as the site's main address (the others redirect to it). */
+	primary?: boolean;
 	/** Cloudflare's latest complaint, shown to the owner while pending. */
 	error?: string;
 }
@@ -595,5 +597,19 @@ export function domainFromCloudflare(cf: unknown, host: string, target: string, 
  */
 export function canonicalHost(domains: Array<[string, DomainRow]>): string | null {
 	const active = domains.filter(([, d]) => d.status === "active").sort((a, b) => (a[1].verifiedAt ?? "").localeCompare(b[1].verifiedAt ?? ""));
-	return active[0]?.[0] ?? null;
+	return (active.find(([, d]) => d.primary) ?? active[0])?.[0] ?? null;
+}
+
+// Public pages and the files crawlers fetch. Everything else (admin, API, auth, handoff, account) answers on every host, so an
+// owner can still reach the admin through the platform address if their DNS breaks.
+const REDIRECTED_FILES = /^\/(?:rss\.xml|robots\.txt|llms\.txt|sitemap(?:-[^/]+)?\.xml)$/;
+/**
+ * SEO: a site answers on one address. When it has an active custom domain, a public GET on any other of its hosts (the platform
+ * subdomain, `www.` next to the root, a second domain) gets a permanent redirect there, same path and query. Returns the target
+ * URL or null.
+ */
+export function canonicalRedirect(host: string, method: string, url: URL, canonical: string | null): string | null {
+	if (!canonical || host === canonical || (method !== "GET" && method !== "HEAD")) return null;
+	if (!isThemed(url.pathname) && !REDIRECTED_FILES.test(url.pathname)) return null;
+	return `https://${canonical}${url.pathname}${url.search}`;
 }

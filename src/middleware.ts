@@ -45,11 +45,12 @@ import { getLocale, t, tHtml, tn } from "./i18n.ts";
 import { initLocale } from "./locale.ts";
 import { sql } from "kysely";
 import { getDb } from "emdash/runtime";
-import { effectiveLimits, TEMPLATE_PREFIX, demoBannerHtml, demoGuard, isTemplateId, lostLimitRace, SIGNUP_PATH, emailDomainBlocked, DEFAULT_DELETE_GRACE_DAYS, DEFAULT_LIMITS, DEFAULT_POST_LOGIN_PATH, csrfOk, isPurgeDue, loginEntryRedirect, transition, type SiteState, type StateAction, createProblem, needsReconcile, effectiveTheme, isThemeRouteRequest, isThemed, themeFromMetadata, themeProblem, themeRoute } from "./rules.ts";
+import { effectiveLimits, TEMPLATE_PREFIX, demoBannerHtml, demoGuard, isTemplateId, lostLimitRace, SIGNUP_PATH, emailDomainBlocked, DEFAULT_DELETE_GRACE_DAYS, DEFAULT_LIMITS, DEFAULT_POST_LOGIN_PATH, csrfOk, isPurgeDue, loginEntryRedirect, transition, type SiteState, type StateAction, createProblem, needsReconcile, canonicalHost, canonicalRedirect, effectiveTheme, isThemeRouteRequest, isThemed, themeFromMetadata, themeProblem, themeRoute } from "./rules.ts";
 import { isSiteId } from "./rewrite.ts";
 import { forgetSiteSettings, scopeState } from "./scope.ts";
 import { configuredHost, normalizeHost, resolveSite, type SitesConfig } from "./sites.ts";
-import { addDomain, checkDomain, domainsEnabled, lookupHost, removeDomain, siteDomains } from "./domains.ts";
+import { addDomain, canonicalHostOf, checkDomain, domainsEnabled, lookupHost, planAllowsDomains, removeDomain, setPrimaryDomain, siteDomains } from "./domains.ts";
+import { billingEnabled } from "./registry.ts";
 
 /**
  * Outer middleware: runs BEFORE EmDash's own, and wraps the whole request in
@@ -313,6 +314,11 @@ async function handle(context: Ctx, next: Next): Promise<Response> {
 			if (blocked) return unavailable(blocked);
 			if (isTemplateId(site)) return serveDemo(context, sites, site, next);
 			if (context.request.method === "GET" && context.url.pathname === HANDOFF_PATH) return acceptHandoff(context, site);
+			// One public address per site (SEO): other hosts of a site with a live custom domain redirect there permanently.
+			if (sites.domains && (context.request.method === "GET" || context.request.method === "HEAD")) {
+				const to = canonicalRedirect(normalizeHost(context.url.hostname), context.request.method, context.url, await canonicalHostOf(site, fresh));
+				if (to) return new Response(null, { status: 301, headers: { location: to, "cache-control": "public, max-age=300" } });
+			}
 			return themedNext(context, sites, site, next);
 		}
 		const { pathname } = context.url;
@@ -353,9 +359,9 @@ async function handle(context: Ctx, next: Next): Promise<Response> {
 		}
 
 		// Custom domains of one site (owner or staff): list, connect, check, disconnect. See domains.ts.
-		const domainApi = /^\/api\/multisite\/sites\/([a-z0-9-]+)\/domains(?:\/([a-z0-9.-]+?)(\/check)?)?$/.exec(pathname);
+		const domainApi = /^\/api\/multisite\/sites\/([a-z0-9-]+)\/domains(?:\/([a-z0-9.-]+?)(\/check|\/primary)?)?$/.exec(pathname);
 		if (domainApi) {
-			const [, slug, rawHost, check] = domainApi as unknown as [string, string, string | undefined, string | undefined];
+			const [, slug, rawHost, action] = domainApi as unknown as [string, string, string | undefined, string | undefined];
 			if (!(await domainsEnabled(sites))) return json({ code: "NOT_CONFIGURED" }, 404);
 			if (method !== "GET" && !csrfOk(context.request.headers, context.url.origin)) return forbidden();
 			const userId = await sessionUserId(context);
@@ -366,8 +372,11 @@ async function handle(context: Ctx, next: Next): Promise<Response> {
 			const reply = (r: Awaited<ReturnType<typeof addDomain>>, okStatus = 200) =>
 				r.ok ? json({ host: r.host, ...r.row }, okStatus) : json({ code: r.code, message: r.message }, r.status);
 			if (!rawHost && method === "GET") {
-				const list = (await siteDomains(slug)).map(([host, r]) => ({ host, status: r.status, records: r.records, error: r.error ?? null, verifiedAt: r.verifiedAt ?? null }));
-				return json({ target: sites.domains!.target, max: sites.domains!.perSite ?? 1, domains: list }, 200);
+				const rows = await siteDomains(slug);
+				const main = canonicalHost(rows);
+				const list = rows.map(([host, r]) => ({ host, status: r.status, primary: host === main, records: r.records, error: r.error ?? null, verifiedAt: r.verifiedAt ?? null }));
+				const planOk = (await isStaff(userId)) || (await planAllowsDomains(slug, sites));
+				return json({ target: sites.domains!.target, max: sites.domains!.perSite ?? 1, domains: list, planRequired: !planOk, upgradeUrl: !planOk && (await billingEnabled()) ? "/account/billing" : null }, 200);
 			}
 			if (!rawHost && method === "POST") {
 				if (await readSiteState(slug)) return json({ code: "SITE_INACTIVE" }, 409);
@@ -375,8 +384,9 @@ async function handle(context: Ctx, next: Next): Promise<Response> {
 				return reply(await addDomain(slug, body?.hostname, sites, { userId, staff: await isStaff(userId) }), 201);
 			}
 			const host = normalizeHost(rawHost ?? "");
-			if (check && method === "POST") return reply(await checkDomain(slug, host, sites));
-			if (!check && method === "DELETE") return reply(await removeDomain(slug, host, sites));
+			if (action === "/check" && method === "POST") return reply(await checkDomain(slug, host, sites));
+			if (action === "/primary" && method === "POST") return reply(await setPrimaryDomain(slug, host, sites));
+			if (!action && method === "DELETE") return reply(await removeDomain(slug, host, sites));
 			return json({ code: "METHOD_NOT_ALLOWED" }, 405);
 		}
 

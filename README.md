@@ -462,7 +462,13 @@ What happens:
 Limits: a bare apex (`acme.com`) works only where the customer's DNS can flatten a CNAME (Cloudflare, ALIAS/ANAME);
 proxying apexes with fixed IPs is a Cloudflare Enterprise add-on. Turnstile widgets list their allowed hostnames
 (Cloudflare caps the list), so a host using Turnstile on tenant pages must add each custom domain to its widget.
-The subdomain is not redirected to the custom domain yet (both answer). After a change of the public address, signed-in
+**One public address per site (SEO).** Once a domain is live, a public GET or HEAD on any other host of the site (the
+platform subdomain, `www.` next to the bare domain, a second domain) gets a 301 to the main address, same path and
+query, for theme pages and `sitemap*.xml`, `robots.txt`, `rss.xml`, `llms.txt`. The admin, API, auth, account and handoff
+paths answer on every host, so the owner can always get in through the platform address. The main address is the
+domain the owner marked with **Make main address** (`POST .../domains/<host>/primary`), else the oldest live one. With
+`perSite: 2` the owner can connect both `acme.com` and `www.acme.com`; the UI offers the partner after the first one.
+`paidOnly` is shown before the form (`planRequired`, plus `upgradeUrl` when billing is on). After a change of the public address, signed-in
 pages and plugin contexts can show the old `site:url` until the isolate recycles (cached public pages refill at once).
 Local dev on a LAN IP, a tunnel or `*.localhost` now needs that host in `primaryHosts` (unknown hosts get a 404). API (owner or staff, CSRF header on writes):
 `GET|POST /api/multisite/sites/<slug>/domains`, `POST .../domains/<host>/check`, `DELETE .../domains/<host>`.
