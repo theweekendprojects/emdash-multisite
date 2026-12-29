@@ -65,6 +65,7 @@ Background and the design discussion:
 - [Tests / self-checks](#tests--self-checks)
 - [Upgrading EmDash (important)](#upgrading-emdash-important)
 - [Operating a fleet](#operating-a-fleet)
+- [Markdown for AI agents](#markdown-for-ai-agents)
 - [Limits & gotchas](#limits--gotchas)
 - [FAQ](#faq)
 - [Package exports](#package-exports)
@@ -296,6 +297,8 @@ Run with Node ≥ 22.18 (e.g. `~/.nvm/versions/node/v22.23.2/bin/node --no-warni
 - `scripts/console.selfcheck.ts` — parses the console pages' embedded client script (a syntax slip
   only shows in the browser otherwise) and checks site URL rules.
 - `scripts/fleet.selfcheck.ts` — fleet view rules.
+- `scripts/markdown.selfcheck.ts` — the Accept-header rules, entity decoding, `Vary: Accept`, and the `withMarkdown` pass-through
+  and fallback paths (no deps; the HTMLRewriter conversion itself needs the Workers runtime, see "Markdown for AI agents").
 - `scripts/i18n.selfcheck.ts` — the message catalogs: helpers, plural pairs, every locale has the
   English keys and placeholders, locale matching, and every key used in `src/` exists.
 
@@ -702,6 +705,100 @@ idempotent and resumes after a partial run. Not supported: renaming a site (the 
 - Billing is per account (rows read/written), so N sites in one DB cost the same as N DBs. Bots on
   many sites multiply cost — gate signup.
 
+## Markdown for AI agents
+AI agents read pages the expensive way: they download the whole HTML, throw away the navigation, scripts and styles, and keep the
+text. Some of them now say what they would rather have, with `Accept: text/markdown`. This package answers that request for
+**every site and theme on the Worker**, with no per-theme code and no Cloudflare Pro plan:
+```bash
+curl -H 'Accept: text/markdown' https://acme.example.com/pricing/
+```
+```markdown
+---
+title: "Pricing — Acme"
+description: "Simple plans for small teams."
+url: https://acme.example.com/pricing/
+---
+# Pricing
+Simple plans for small teams.
+## Starter
+...
+[Start free](https://acme.example.com/auth/sign-up)
+```
+A browser sends `Accept: text/html`, so nothing changes for people. Measured on hostmyemdash.com: the home page is 143 KB of
+HTML and about 12 KB of Markdown (roughly 3,000 tokens; the `x-markdown-tokens` header carries the estimate).
+
+### Set it up (one call)
+`npx emdash-multisite setup` writes it into `src/worker.ts`. By hand, wrap the cached entrypoint call in the gateway:
+```ts
+import { withMarkdown } from "emdash-multisite/markdown";
+// ...inside the default export's fetch(), where the request is cacheable:
+const cache = (ctx as unknown as Gateway).exports.PublicCache({ props });
+return withMarkdown(request, (r) => cache.fetch(r));
+```
+That is the whole setup: no binding, no new dependency, no `wrangler.jsonc` change. To turn it off, call `cache.fetch(request)` again.
+
+### How it works
+1. The request reaches the gateway, which already decides cacheable or not (`cacheableRequest`).
+2. `withMarkdown` looks at `Accept`. If it prefers `text/markdown` (RFC 9110 q-values, so `text/markdown;q=0.1, text/html`
+   still gets HTML), it rewrites the inner request to `Accept: text/html` and asks the cache for the page as usual.
+3. The HTML that comes back is converted with the Workers runtime's built-in `HTMLRewriter` (a streaming parser: no DOM tree, no
+   npm package) and returned as `text/markdown; charset=utf-8`.
+4. Every HTML page leaves with `Vary: Accept`, because one URL now has two variants.
+
+The conversion runs **after** the cache, on purpose. The cache keys on host and path only, so if it stored the Markdown copy a
+browser could be served Markdown. Here the cache only ever holds HTML. A cached page costs one parse per agent request, not a database query.
+
+### What the agent gets
+- Front matter with `title`, `description` and `url`.
+- Headings, paragraphs, lists (nested, ordered and unordered), links (made absolute; only `http`, `https`, `mailto`, `tel`),
+  images that have alt text, bold, italic, inline and fenced code, block quotes, rough table rows.
+- Left out: `<head>`, `nav`, `footer`, `aside`, scripts, styles, `svg`, `iframe`, buttons and form controls, anything `hidden` or
+  `aria-hidden="true"`, and "skip to content" links.
+
+### Behaviour you can rely on
+| Request | Result |
+|---|---|
+| `GET`, anonymous, no query string, `Accept` prefers Markdown, page is a `200` HTML | `200 text/markdown`, `Vary: Accept` |
+| Browser (`text/html`, `*/*`) | HTML, `Vary: Accept` |
+| Signed-in request, a query string, admin, API | untouched (these never reach the cache branch) |
+| `HEAD` | HTML headers, never converted |
+| `404`, redirects, images, `robots.txt`, `sitemap.xml` | untouched |
+| Conversion throws | the HTML page (an agent getting HTML is degraded; a 500 is broken) |
+
+### Verify
+```bash
+curl -s -D - -o /dev/null -H 'Accept: text/markdown' https://acme.example.com/ | grep -i -E 'content-type|vary'
+# content-type: text/markdown; charset=utf-8
+# vary: Accept
+curl -s -D - -o /dev/null https://acme.example.com/ | grep -i -E 'content-type|vary'
+# content-type: text/html
+# vary: Accept
+```
+Cloudflare's [Agent Readiness scan](https://isitagentready.com) has a "Markdown negotiation" check that passes with this in place.
+On hostmyemdash.com it moved the "Content" category from 0/1 to 1/1 (the overall score is made of other checks too).
+
+### Limits
+- **Tables** come out as pipe-separated rows without the `|---|` separator, so they are not strict Markdown tables.
+- **Pages that build their content in the browser** are converted as the server rendered them. The Worker never runs your scripts.
+- **An HTML entity split across two text chunks** stays encoded (rare, only in very long text nodes).
+- **Query strings** (`?utm=...`) are not converted: those requests never use the cache, by design.
+- **CPU.** The parse is streaming and cheap, but it is extra work on top of rendering. Workers Free (10 ms CPU) is too small for
+  EmDash anyway; see "Free tier". Use Workers Paid.
+- The conversion needs the Workers runtime. `workerd` does not start on macOS older than 13.5, so locally the helpers are covered by
+  `scripts/markdown.selfcheck.ts` and the conversion is checked with `curl` against a deployed Worker.
+
+### Alternatives, and why this one
+- **Cloudflare "Markdown for Agents"**: a zone setting, but on the Pro plan (about $20 per month per zone). It converts any HTML
+  with no code. This package gives you the same response for free, and you own the converter.
+- **Per-template code** (render Portable Text to Markdown inside every page template): best output for one theme, but it means
+  editing every theme and keeping them in step. Here one wrapper covers all of them.
+- **Workers AI `toMarkdown`**: not used. It needs an `AI` binding and a network call per page, and the structured output is not
+  under your control.
+
+API (`emdash-multisite/markdown`): `withMarkdown(request, next)` is the one most hosts need. `wantsMarkdown(accept)`,
+`markdownResponse(htmlResponse, pageUrl)`, `htmlToMarkdown(htmlResponse, pageUrl)` and `withVaryAccept(response)` are exported
+for hosts that wire the gateway differently.
+
 ## Limits & gotchas
 
 - **All sites share one D1 database.** Tenants are separated by table-name suffix (`ec_posts$slug`),
@@ -747,6 +844,8 @@ mechanisms work without it; you'd then provision sites manually via `provisionSi
 | `emdash-multisite` | `withSites(inner, sites)`, `resolveSite`, `runAsSite`, `SitesConfig` |
 | `emdash-multisite/vite` | `multisiteCaches()` Vite plugin (per-site cache patch + classification) |
 | `emdash-multisite/middleware` | `onRequest` outer middleware (hostname→site + org→site glue + status route) |
+| `emdash-multisite/edge-cache` | host-aware edge cache rules: `cacheableRequest`, `guardResponse`, `normalizeHost`, purge helpers |
+| `emdash-multisite/markdown` | `withMarkdown(request, next)`: serve Markdown to AI agents that send `Accept: text/markdown` |
 | `emdash-multisite/db/d1` | runtime entry for the wrapped Cloudflare D1 adapter |
 | `emdash-multisite/db/sqlite` | runtime entry for the wrapped SQLite adapter (local dev) |
 | `emdash-multisite/provision` | `provisionSite(db, siteId)` / `provisionWith` |

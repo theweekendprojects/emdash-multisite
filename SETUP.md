@@ -89,6 +89,7 @@ import {
   guardResponse,
   normalizeHost,
 } from "emdash-multisite/edge-cache";
+import { withMarkdown } from "emdash-multisite/markdown";
 import { perSiteScheduled } from "emdash-multisite/scheduled";
 
 /** Inner entrypoint: Workers Cache is ON here only; `props.host` is part of the key. */
@@ -123,7 +124,9 @@ export default {
       return handler.fetch(request as never, env as never, ctx as never);
     }
     const props = { host: normalizeHost(url.hostname), gpc: request.headers.get("sec-gpc") === "1" };
-    return (ctx as unknown as Gateway).exports.PublicCache({ props }).fetch(request);
+    const cache = (ctx as unknown as Gateway).exports.PublicCache({ props });
+    // Markdown for AI agents (Accept: text/markdown), converted from the cached HTML. Optional.
+    return withMarkdown(request, (r) => cache.fetch(r));
   },
   // EmDash's scheduled handler serves one site; run it once per ready site.
   scheduled: perSiteScheduled(createScheduledHandler() as never) as ExportedHandler["scheduled"],

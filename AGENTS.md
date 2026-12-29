@@ -85,6 +85,7 @@ EmDash's modules in the *build output* via Vite.
 | `src/orgs.ts` | `slugProblem`, `createSiteForOrg`, `parseCreatedOrg`, `readStatus`, `RESERVED_SITE_IDS`, `ORG_CREATE_PATH`. |
 | `src/provision.ts` | `provisionSite(db, siteId)` / `provisionWith` — run core migrations as a site. |
 | `src/domains.ts` | Custom domains: `multisite:host:<host>` rows, `lookupHost` (memo that fills `customHostMap`), Cloudflare Custom Hostnames calls, add/check/remove, cron re-check, `site:url` sync. Pure rules (`customHostProblem`, `domainFromCloudflare`, `canonicalHost`) are in `rules.ts`. |
+| `src/markdown.ts` | Markdown for AI agents. `withMarkdown(request, next)` is called by the host gateway AFTER the edge cache: an `Accept: text/markdown` GET asks `next` for HTML (Accept rewritten) and converts the 200 HTML page with HTMLRewriter; HTML pages get `Vary: Accept`; any failure returns the HTML. Never convert before the cache (the cache keys on host+path, so it would store Markdown for browsers). Pure helpers are covered by `scripts/markdown.selfcheck.ts`; the conversion only runs in workerd. |
 | `src/i18n.ts` | Message catalog for every user-facing string: `t`, `tn` (plural), `tHtml`, `messagesFor(prefix)` for client scripts; `resolveLocale`/`setLocale`. No request input. |
 | `src/i18n-fr.ts` | French catalog (same keys and placeholders as English, checked by the i18n self-check). |
 | `src/locale.ts` | `initLocale()`: sets the deployment's locale once per isolate (`SitesConfig.locale` → Astro `i18n.defaultLocale` → `en`). Called by the middleware and the admin plugin. |

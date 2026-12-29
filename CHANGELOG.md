@@ -7,6 +7,11 @@ contain breaking changes).
 
 ## [Unreleased]
 ### Added
+- **Markdown for AI agents** (`emdash-multisite/markdown`). A request with `Accept: text/markdown` gets the page as Markdown
+  (front matter, no nav/footer/scripts, absolute links) instead of HTML, for every site and theme, with no Cloudflare Pro
+  plan. One call in the gateway: `withMarkdown(request, (r) => cache.fetch(r))`. The conversion runs after the edge cache,
+  so only HTML is ever cached and a browser can never get a Markdown copy. HTML pages now send `Vary: Accept`. Failure
+  falls back to the HTML. See README "Markdown for AI agents". The worker template and SETUP.md include the wiring.
 - **Custom domains** (#12). Owners connect `blog.acme.com` from the Sites tab; Cloudflare for SaaS issues the
   certificate. New `SitesConfig.domains` (`zoneId`, `target`, `perSite`, `paidOnly`) and the Worker secret
   `CF_SAAS_API_TOKEN`; without the token the feature is hidden. Rows live in the control plane's `options`
