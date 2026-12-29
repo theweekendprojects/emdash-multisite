@@ -47,19 +47,18 @@ export function decodeEntities(s: string): string {
 	});
 }
 
-/** Final cleanup of the stitched chunks: no empty links, trimmed lines, at most one blank line in a row. */
+/** Final cleanup of the stitched chunks: no empty links, no trailing spaces, at most one blank line in a row. Indentation (nested lists) is kept. */
 export function tidy(s: string): string {
 	return s
 		.replace(/\[\s*\]\([^)]*\)/g, "")
 		.replace(/[ \t]+\n/g, "\n")
-		.replace(/\n[ \t]+(?=\S)/g, "\n")
 		.replace(/\n{3,}/g, "\n\n")
 		.trim();
 }
 
 const SKIP = new Set(["head", "nav", "footer", "aside", "script", "style", "noscript", "svg", "template", "iframe", "button", "select", "textarea", "canvas", "dialog"]);
 const VOID = new Set(["img", "br", "hr", "input", "meta", "link", "source", "area", "col", "embed", "track", "wbr"]);
-const BLOCK = ["p", "div", "section", "article", "main", "header", "ul", "ol", "table", "figure", "figcaption", "details", "summary", "dl", "dt", "dd", "form", "address"];
+const BLOCK = ["p", "div", "section", "article", "main", "header", "table", "figure", "figcaption", "details", "summary", "dl", "dt", "dd", "form", "address"];
 const abs = (href: string, base: string): string | null => {
 	try {
 		const u = new URL(href, base);
@@ -77,8 +76,12 @@ export async function htmlToMarkdown(html: Response, pageUrl: string): Promise<s
 	let skip = 0;
 	let pre = 0;
 	const lists: { ordered: boolean; n: number }[] = [];
+	const tables: { row: number; cols: number }[] = [];
+	let last = "\n"; // last character written, so text at the start of a line can drop its leading space
 	const emit = (s: string) => {
-		if (!skip) out.push(s);
+		if (skip || !s) return;
+		out.push(s);
+		last = s[s.length - 1] as string;
 	};
 	const rw = new HTMLRewriter()
 		.on("title", { text: (t) => void (title += decodeEntities(t.text)) })
@@ -95,16 +98,27 @@ export async function htmlToMarkdown(html: Response, pageUrl: string): Promise<s
 					return;
 				}
 				if (skip) return;
+				const ends: Array<() => void> = []; // HTMLRewriter keeps only the LAST onEndTag() per element, so collect and register once
+				const end = (f: () => void) => void ends.push(f);
 				if (/^h[1-6]$/.test(tag)) {
 					emit(`\n\n${"#".repeat(Number(tag[1]))} `);
-					el.onEndTag(() => emit("\n\n"));
+					end(() => emit("\n\n"));
+				} else if (tag === "ul" || tag === "ol") {
+					// A nested list stays tight under its item (no blank line); a top-level list is a block.
+					const nested = lists.length > 0;
+					lists.push({ ordered: tag === "ol", n: 0 });
+					emit(nested ? "" : "\n\n"); // each li starts its own line
+					end(() => {
+						lists.pop();
+						if (!nested) emit("\n\n");
+					});
 				} else if (BLOCK.includes(tag)) {
-					if (tag === "ul" || tag === "ol") {
-						lists.push({ ordered: tag === "ol", n: 0 });
-						el.onEndTag(() => void lists.pop());
+					if (tag === "table") {
+						tables.push({ row: 0, cols: 0 });
+						end(() => void tables.pop());
 					}
 					emit("\n\n");
-					el.onEndTag(() => emit("\n\n"));
+					end(() => emit("\n\n"));
 				} else if (tag === "li") {
 					const l = lists[lists.length - 1];
 					if (l) l.n++;
@@ -113,28 +127,29 @@ export async function htmlToMarkdown(html: Response, pageUrl: string): Promise<s
 				else if (tag === "hr") emit("\n\n---\n\n");
 				else if (tag === "blockquote") {
 					emit("\n\n> ");
-					el.onEndTag(() => emit("\n\n"));
+					end(() => emit("\n\n"));
 				} else if (tag === "strong" || tag === "b") {
 					emit("**");
-					el.onEndTag(() => emit("**"));
+					end(() => emit("**"));
 				} else if (tag === "em" || tag === "i") {
 					emit("*");
-					el.onEndTag(() => emit("*"));
+					end(() => emit("*"));
 				} else if (tag === "pre") {
 					pre++;
 					emit("\n\n```\n");
-					el.onEndTag(() => {
+					end(() => {
 						pre--;
 						emit("\n```\n\n");
 					});
 				} else if (tag === "code" && !pre) {
 					emit("`");
-					el.onEndTag(() => emit("`"));
+					end(() => emit("`"));
 				} else if (tag === "a") {
 					const href = abs(el.getAttribute("href") ?? "", pageUrl);
 					if (href) {
+						if (out[out.length - 1]?.startsWith("](")) emit(" "); // two links in a row would run together
 						emit("[");
-						el.onEndTag(() => emit(`](${href}) `));
+						end(() => emit(`](${href})`));
 					}
 				} else if (tag === "img") {
 					const alt = el.getAttribute("alt")?.trim();
@@ -142,22 +157,45 @@ export async function htmlToMarkdown(html: Response, pageUrl: string): Promise<s
 					if (alt && src) emit(`![${alt}](${src})`);
 				} else if (tag === "tr") {
 					emit("\n| ");
+					// Markdown tables need a separator row after the header row (the first row we meet).
+					end(() => {
+						const t = tables[tables.length - 1];
+						if (!t) return;
+						if (t.row === 0 && t.cols > 0) emit(`\n|${" --- |".repeat(t.cols)}`);
+						t.row++;
+					});
 				} else if (tag === "td" || tag === "th") {
-					el.onEndTag(() => emit(" | "));
+					end(() => {
+						const t = tables[tables.length - 1];
+						if (t && t.row === 0) t.cols++;
+						emit(" | ");
+					});
 				}
+				if (ends.length) el.onEndTag(() => ends.forEach((f) => f()));
 			},
 		})
 		.onDocument({
 			text(t) {
 				if (skip) return;
-				const raw = decodeEntities(t.text);
-				// Whitespace-only chunks between tags would glue words together; keep one space.
-				out.push(pre ? raw : raw.replace(/\s+/g, " "));
+				let text = decodeEntities(t.text);
+				// Whitespace-only chunks between tags would glue words together; keep one space, but not at the start of a line.
+				if (!pre) {
+					text = text.replace(/\s+/g, " ");
+					if (last === "\n" || last === " ") text = text.replace(/^ /, "");
+				}
+				emit(text);
 			},
 		});
 	await rw.transform(html).arrayBuffer(); // drive the stream; the rewritten HTML itself is discarded
 	const front = ["---", `title: ${JSON.stringify(title.trim())}`, ...(description ? [`description: ${JSON.stringify(description)}`] : []), `url: ${pageUrl}`, "---"].join("\n");
 	return `${front}\n\n${tidy(out.join(""))}\n`;
+}
+
+export interface MarkdownOptions {
+	/** Raw `Link` header values added to every HTML page, so agents can find the discovery files, e.g. `</llms.txt>; rel="describedby"; type="text/plain"`. */
+	links?: string[];
+	/** Content Signals policy, e.g. `search=yes, ai-train=no`. Added to robots.txt under the first `User-agent: *` (skipped if the file already has one). */
+	contentSignal?: string;
 }
 
 /** Add `Vary: Accept` (once) so caches keep the HTML and Markdown variants apart. */
@@ -169,11 +207,27 @@ export function withVaryAccept(res: Response): Response {
 	return out;
 }
 
+/** Add the configured `Link` header values (agent discovery files) to a response. */
+export function withLinks(res: Response, links: string[] | undefined): Response {
+	if (!links?.length) return res;
+	const out = new Response(res.body, res);
+	for (const l of links) out.headers.append("link", l);
+	return out;
+}
+
+/** Put `Content-Signal: <policy>` under the first `User-agent: *` of a robots.txt. A file that already has one is left alone. */
+export function addContentSignal(robots: string, policy: string): string {
+	if (/^content-signal:/im.test(robots)) return robots;
+	const line = `Content-Signal: ${policy.replace(/[\r\n]+/g, " ").trim()}`;
+	const star = /^user-agent:[ \t]*\*[ \t]*$/im;
+	return star.test(robots) ? robots.replace(star, (m) => `${m}\n${line}`) : `User-agent: *\n${line}\n\n${robots}`;
+}
+
 /**
  * Turn the HTML response for a page into the Markdown response. Anything that is not a plain 200 HTML page passes through,
  * and any failure falls back to the HTML (an agent getting HTML is degraded, a 500 is broken).
  */
-export async function markdownResponse(res: Response, pageUrl: string): Promise<Response> {
+export async function markdownResponse(res: Response, pageUrl: string, options: MarkdownOptions = {}): Promise<Response> {
 	if (res.status !== 200 || !(res.headers.get("content-type") ?? "").toLowerCase().startsWith("text/html")) return res;
 	try {
 		const md = await htmlToMarkdown(res.clone(), pageUrl);
@@ -181,23 +235,32 @@ export async function markdownResponse(res: Response, pageUrl: string): Promise<
 		for (const h of ["content-length", "content-encoding", "etag", "content-md5", "digest", "accept-ranges", "content-range"]) headers.delete(h);
 		headers.set("content-type", "text/markdown; charset=utf-8");
 		headers.set("x-markdown-tokens", String(Math.ceil(md.length / 4))); // rough: ~4 chars per token
-		return withVaryAccept(new Response(md, { status: 200, headers }));
+		return withLinks(withVaryAccept(new Response(md, { status: 200, headers })), options.links);
 	} catch {
-		return withVaryAccept(res);
+		return withLinks(withVaryAccept(res), options.links);
 	}
 }
 
 /**
  * One call for the gateway. `next` fetches the page the normal way (through the edge cache).
  * - GET that prefers Markdown: `next` is asked for the HTML (Accept is rewritten), and the answer is converted.
- * - Anything else: passed through, with `Vary: Accept` added to HTML pages because the URL now has two variants.
+ * - Other HTML pages: passed through with `Vary: Accept` (the URL now has two variants) and the optional `Link` headers.
+ * - `/robots.txt`: gets the optional Content Signals line.
+ * Everything else passes through untouched.
  */
-export async function withMarkdown(request: Request, next: (request: Request) => Promise<Response>): Promise<Response> {
+export async function withMarkdown(request: Request, next: (request: Request) => Promise<Response>, options: MarkdownOptions = {}): Promise<Response> {
 	if (request.method === "GET" && wantsMarkdown(request.headers.get("accept"))) {
 		const headers = new Headers(request.headers);
 		headers.set("accept", "text/html");
-		return markdownResponse(await next(new Request(request, { headers })), request.url);
+		return markdownResponse(await next(new Request(request, { headers })), request.url, options);
 	}
 	const res = await next(request);
-	return (res.headers.get("content-type") ?? "").toLowerCase().startsWith("text/html") ? withVaryAccept(res) : res;
+	const type = (res.headers.get("content-type") ?? "").toLowerCase();
+	if (type.startsWith("text/html")) return withLinks(withVaryAccept(res), options.links);
+	if (options.contentSignal && request.method === "GET" && res.status === 200 && type.startsWith("text/plain") && new URL(request.url).pathname === "/robots.txt") {
+		const headers = new Headers(res.headers);
+		headers.delete("content-length");
+		return new Response(addContentSignal(await res.text(), options.contentSignal), { status: 200, headers });
+	}
+	return res;
 }

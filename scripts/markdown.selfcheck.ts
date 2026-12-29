@@ -1,7 +1,7 @@
 // Pure parts of src/markdown.ts. The HTMLRewriter conversion needs the Workers runtime (workerd does not run on old macOS): check it live with
 // `curl -H 'Accept: text/markdown' https://<host>/`.   Run: node --no-warnings scripts/markdown.selfcheck.ts
 import assert from "node:assert/strict";
-import { decodeEntities, tidy, wantsMarkdown, withMarkdown, withVaryAccept } from "../src/markdown.ts";
+import { addContentSignal, decodeEntities, tidy, wantsMarkdown, withLinks, withMarkdown, withVaryAccept } from "../src/markdown.ts";
 
 // Browsers never ask for Markdown.
 assert.equal(wantsMarkdown("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"), false);
@@ -17,7 +17,19 @@ assert.equal(wantsMarkdown("text/html, text/markdown;q=0"), false);
 assert.equal(wantsMarkdown("TEXT/MARKDOWN"), true);
 
 assert.equal(decodeEntities("a &amp; b &lt;c&gt; &#39;x&#39; &#x41; &nbsp;&unknown;"), "a & b <c> 'x' A  &unknown;");
-assert.equal(tidy("a\n\n\n\nb [ ](/x)  \n   c"), "a\n\nb\nc");
+assert.equal(tidy("a\n\n\n\nb [ ](/x)  \n   c"), "a\n\nb\n   c"); // indentation (nested lists) is kept
+assert.equal(tidy("- a\n  - b  \n\n\n\n- c"), "- a\n  - b\n\n- c");
+
+// Content Signals: under the first `User-agent: *`, once, never overwriting the site's own.
+assert.equal(addContentSignal("User-agent: *\nAllow: /\n", "search=yes, ai-train=no"), "User-agent: *\nContent-Signal: search=yes, ai-train=no\nAllow: /\n");
+assert.equal(addContentSignal("User-agent: Bot\nDisallow: /\n\nUser-agent: *\nAllow: /", "a=b"), "User-agent: Bot\nDisallow: /\n\nUser-agent: *\nContent-Signal: a=b\nAllow: /");
+assert.equal(addContentSignal("User-agent: *\nContent-Signal: ai-train=yes\n", "ai-train=no"), "User-agent: *\nContent-Signal: ai-train=yes\n");
+assert.equal(addContentSignal("Sitemap: https://a/s.xml\n", "a=b"), "User-agent: *\nContent-Signal: a=b\n\nSitemap: https://a/s.xml\n");
+assert.equal(addContentSignal("User-agent: *\nAllow: /", "a=b\nInjected: x"), "User-agent: *\nContent-Signal: a=b Injected: x\nAllow: /");
+
+// withLinks: one header per value, none when unset.
+assert.equal(withLinks(new Response("x"), ['</llms.txt>; rel="describedby"', '</s.xml>; rel="sitemap"']).headers.get("link"), '</llms.txt>; rel="describedby", </s.xml>; rel="sitemap"');
+assert.equal(withLinks(new Response("x"), undefined).headers.get("link"), null);
 
 // withVaryAccept: add once, keep existing values, leave `*` alone.
 const vary = (v?: string) => withVaryAccept(new Response("x", v ? { headers: { vary: v } } : {})).headers.get("vary");
@@ -59,6 +71,18 @@ const get = (accept?: string) => new Request("https://a.example/", { headers: ac
 	assert.equal(fb.headers.get("content-type"), "text/html; charset=utf-8");
 	assert.equal(fb.headers.get("vary"), "Accept");
 	assert.equal(await fb.text(), "<p>hi</p>");
+	// Options: Link headers on HTML pages (also when the conversion falls back), Content Signals on robots.txt only.
+	const opts = { links: ['</llms.txt>; rel="describedby"; type="text/plain"'], contentSignal: "search=yes, ai-train=no" };
+	const withLink = await withMarkdown(get(), page(html), opts);
+	assert.equal(withLink.headers.get("link"), '</llms.txt>; rel="describedby"; type="text/plain"');
+	assert.equal((await withMarkdown(get("text/markdown"), page(html), opts)).headers.get("link"), '</llms.txt>; rel="describedby"; type="text/plain"');
+	assert.equal((await withMarkdown(get(), page({ status: 200, headers: { "content-type": "text/plain" } }), opts)).headers.get("link"), null);
+	const robotsReq = new Request("https://a.example/robots.txt");
+	const robots = await withMarkdown(robotsReq, page({ status: 200, headers: { "content-type": "text/plain; charset=utf-8", "content-length": "99" } }, "User-agent: *\nAllow: /\n"), opts);
+	assert.equal(await robots.text(), "User-agent: *\nContent-Signal: search=yes, ai-train=no\nAllow: /\n");
+	assert.equal(robots.headers.get("content-length"), null);
+	assert.equal(await (await withMarkdown(robotsReq, page({ status: 200, headers: { "content-type": "text/plain" } }, "User-agent: *\nAllow: /\n"))).text(), "User-agent: *\nAllow: /\n"); // no option, no change
+	assert.equal(await (await withMarkdown(new Request("https://a.example/other.txt"), page({ status: 200, headers: { "content-type": "text/plain" } }, "User-agent: *\n"), opts)).text(), "User-agent: *\n");
 	// HEAD is never converted.
 	const head = await withMarkdown(new Request("https://a.example/", { method: "HEAD", headers: { accept: "text/markdown" } }), page(html));
 	assert.equal(head.headers.get("content-type"), "text/html; charset=utf-8");

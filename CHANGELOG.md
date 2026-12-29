@@ -12,6 +12,9 @@ contain breaking changes).
   plan. One call in the gateway: `withMarkdown(request, (r) => cache.fetch(r))`. The conversion runs after the edge cache,
   so only HTML is ever cached and a browser can never get a Markdown copy. HTML pages now send `Vary: Accept`. Failure
   falls back to the HTML. See README "Markdown for AI agents". The worker template and SETUP.md include the wiring.
+  Optional `links` (extra `Link` headers on HTML pages) and `contentSignal` (a Content Signals line in robots.txt) help agents
+  and scanners find the site's discovery files and its AI-use policy. Tables get a header separator row, nested lists keep their
+  indentation, and "skip to content" links are dropped.
 - **Custom domains** (#12). Owners connect `blog.acme.com` from the Sites tab; Cloudflare for SaaS issues the
   certificate. New `SitesConfig.domains` (`zoneId`, `target`, `perSite`, `paidOnly`) and the Worker secret
   `CF_SAAS_API_TOKEN`; without the token the feature is hidden. Rows live in the control plane's `options`
