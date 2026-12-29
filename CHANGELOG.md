@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format is based on
 contain breaking changes).
 
 ## [Unreleased]
+## [0.9.0] - 2026-12-29
 ### Added
 - **Markdown for AI agents** (`emdash-multisite/markdown`). A request with `Accept: text/markdown` gets the page as Markdown
   (front matter, no nav/footer/scripts, absolute links) instead of HTML, for every site and theme, with no Cloudflare Pro
