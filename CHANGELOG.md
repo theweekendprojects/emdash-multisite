@@ -12,6 +12,8 @@ contain breaking changes).
   request's site on `context.request` after `handle()`, but a theme rewrite replaces `context.request`, so every themed page
   and `/llms.txt` lost its site tag and got `no-store`. Core routes (robots.txt, sitemaps) were unaffected. The original
   Request is now kept. Check: `scripts/cache-check.mjs` in the host (MISS then HIT on a plain second request).
+- **Theme demos could not load plugin page assets** (the consent banner bundle answered 404). `demoGuard` now lets plugin GET
+  routes through; plugin writes are still refused (405) and private plugin routes still need a session.
 ### Added
 - `emdash-multisite/AuthLinks.astro`: the header component for the Sign in / Sign up / My account / Admin links (`authLinks: true`).
   Hosts used to copy it from a reference app.

@@ -227,11 +227,14 @@ export function lostLimitRace(
 
 // ---- public theme demos ------------------------------------------------------
 
-/** Public paths a demo may serve besides its pages: search results and media files. */
-const DEMO_OPEN_API = ["/_emdash/api/search", "/_emdash/api/media/file/"];
+/**
+ * Public paths a demo may serve besides its pages: search results, media files, and plugin GET routes (a plugin's page assets,
+ * e.g. the consent banner bundle, live there; private plugin routes still answer 401 without a session, and writes are 405 below).
+ */
+const DEMO_OPEN_API = ["/_emdash/api/search", "/_emdash/api/media/file/", "/_emdash/api/plugins/"];
 /**
  * A template site doubles as a public, read-only demo of its theme. Returns the HTTP status to refuse a
- * request with, or `null` to let it through: only GET/HEAD, and no admin, auth, plugin or write APIs.
+ * request with, or `null` to let it through: only GET/HEAD, and no admin, auth or write APIs.
  */
 export function demoGuard(method: string, pathname: string): number | null {
 	if (method !== "GET" && method !== "HEAD") return 405;
