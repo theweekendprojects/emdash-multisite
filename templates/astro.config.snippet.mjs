@@ -10,6 +10,13 @@ import emdash from "emdash/astro";
 import { defineConfig } from "astro/config";
 
 export default defineConfig({
+	// Images: allow every site's own host, or <Image> passes CMS media through at full size instead of resizing it.
+	image: {
+		remotePatterns: [
+			{ protocol: "https", hostname: "example.com" },
+			{ protocol: "https", hostname: "**.example.com" },
+		],
+	},
 	// WIRE 2 — per-site caches. Rewrites EmDash's process-wide caches to be
 	// per-site at build time. The build fails loudly if a core cache is
 	// unclassified; that is the safety net against cross-tenant leaks.

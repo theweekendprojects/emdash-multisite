@@ -55,7 +55,9 @@
     "./plugin-entry": "./src/plugin-entry.ts",
     "./plugin": "./src/plugin.ts",
     "./edge-cache": "./src/edge-cache.ts",
-    "./markdown": "./src/markdown.ts"
+    "./markdown": "./src/markdown.ts",
+    "./llms": "./src/llms.ts",
+    "./AuthLinks.astro": "./src/components/AuthLinks.astro"
   },
   "scripts": {
     "selfcheck": "node --no-warnings scripts/selfcheck.ts",

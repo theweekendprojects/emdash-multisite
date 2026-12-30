@@ -1,0 +1,28 @@
+---
+// Sign in / Sign up / My account / Admin, drawn inside a theme's own header. Server-rendered plain links: no script, no extra
+// request. `Astro.locals.multisite` is set by emdash-multisite (config `authLinks: true`); without it nothing renders.
+// Pass admin={false} where the theme already draws its own Admin link.
+import { authLinksFor } from "emdash-multisite/auth-links";
+const { admin = true } = Astro.props;
+const locals = Astro.locals as Record<string, any>;
+const ms = locals.multisite as { signup: boolean; account: string } | undefined;
+const links = ms ? authLinksFor({ signup: ms.signup, account: ms.account, user: locals.user, admin }) : [];
+---
+{
+	links.length > 0 && (
+		<span class="ms-auth">
+			{links.map((l) => (
+				<a href={l.href} class={l.cta ? "ms-cta" : undefined}>
+					{l.label}
+				</a>
+			))}
+		</span>
+	)
+}
+<style>
+	.ms-auth { display: inline-flex; align-items: center; gap: 0.25rem; white-space: nowrap; }
+	.ms-auth a { color: inherit; text-decoration: none; padding: 0.35rem 0.7rem; border-radius: 0.5rem; font: inherit; }
+	.ms-auth a:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+	.ms-auth a:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+	.ms-auth .ms-cta { border: 1px solid currentColor; font-weight: 600; }
+</style>

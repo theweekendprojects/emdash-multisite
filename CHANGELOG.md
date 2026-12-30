@@ -8,6 +8,11 @@ contain breaking changes).
 ## [Unreleased]
 ## [0.9.0] - 2026-12-29
 ### Added
+- `emdash-multisite/AuthLinks.astro`: the header component for the Sign in / Sign up / My account / Admin links (`authLinks: true`).
+  Hosts used to copy it from a reference app.
+- `emdash-multisite/llms`: `GET` for a public `/llms.txt` route served by the SEO plugin (one line per theme). See README "llms.txt"
+  for the plugin patch it still needs.
+- The `astro.config` snippet shows the `image.remotePatterns` every multi-site host needs for `<Image>` to resize CMS media.
 - **Markdown for AI agents** (`emdash-multisite/markdown`). A request with `Accept: text/markdown` gets the page as Markdown
   (front matter, no nav/footer/scripts, absolute links) instead of HTML, for every site and theme, with no Cloudflare Pro
   plan. One call in the gateway: `withMarkdown(request, (r) => cache.fetch(r))`. The conversion runs after the edge cache,

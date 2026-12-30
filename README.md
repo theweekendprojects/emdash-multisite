@@ -65,6 +65,7 @@ Background and the design discussion:
 - [Tests / self-checks](#tests--self-checks)
 - [Upgrading EmDash (important)](#upgrading-emdash-important)
 - [Operating a fleet](#operating-a-fleet)
+- [llms.txt](#llmstxt)
 - [Markdown for AI agents](#markdown-for-ai-agents)
 - [Limits & gotchas](#limits--gotchas)
 - [FAQ](#faq)
@@ -417,9 +418,15 @@ nobody can create a site), the rate limit bindings, and Turnstile on sign-up (se
 per user (not built: plans, OP-11). Not built either: reclaiming idle free sites.
 
 ## Sign in / Sign up links in the theme header
-`authLinks: true` sets `Astro.locals.multisite = { signup, account }` for themed pages. The host's `AuthLinks.astro` component
-(`multisite-smoke/src/multisite/`, patched into each theme's header by `import-themes.mjs`) prints plain links with the theme's
-own font and colour, decided by `authLinksFor`: a visitor sees **Sign in** and **Sign up** while the site's public sign-up is on
+`authLinks: true` sets `Astro.locals.multisite = { signup, account }` for themed pages. Put the package's component in a theme's
+header:
+```astro
+---
+import AuthLinks from "emdash-multisite/AuthLinks.astro";
+---
+<header>... <AuthLinks /> ...</header>
+```
+It prints plain links with the theme's own font and colour, decided by `authLinksFor`: a visitor sees **Sign in** and **Sign up** while the site's public sign-up is on
 (the control plane is always on), nothing while it is off; a signed-in person sees **My account** and, from the author role
 (30) up, **Admin** (themes that draw their own Admin link pass `admin={false}`). It is rendered on the server: **no script,
 no extra request, +0.2 KB of HTML** for a visitor. Pages differ only between "has a session" and "has none", which the
@@ -708,6 +715,22 @@ idempotent and resumes after a partial run. Not supported: renaming a site (the 
 - Billing is per account (rows read/written), so N sites in one DB cost the same as N DBs. Bots on
   many sites multiply cost — gate signup.
 
+## llms.txt
+[llms.txt](https://llmstxt.org) is a short Markdown map of a site for AI assistants. The SEO plugin
+([`@jdevalk/emdash-plugin-seo`](https://www.npmjs.com/package/@jdevalk/emdash-plugin-seo)) builds it from each site's published
+content; this package serves it at `/llms.txt`. Add one file per theme:
+```ts
+// src/pages/theme-routes/<theme>/llms.txt.ts
+export { GET } from "emdash-multisite/llms";
+```
+It answers 404 while the plugin's "llms.txt" setting is off. The response is cached for an hour and served stale for a day while
+it refreshes, and `/llms.txt` is in the edge cache's public-file list, so edits purge it with the rest of the site.
+
+The plugin's `llms/txt` route is not public in 0.12.0, so EmDash answers 401 to the in-process call. Until upstream ships it
+([PR #8](https://github.com/jdevalk/emdash-plugin-seo/pull/8)), patch it with `pnpm patch @jdevalk/emdash-plugin-seo` and add
+`public: true` to the `"llms/txt"` route in `src/index.ts`. Multi-site hosts also want the live site title instead of
+`ctx.site.name`, which tenants never set ([PR #9](https://github.com/jdevalk/emdash-plugin-seo/pull/9)).
+
 ## Markdown for AI agents
 AI agents read pages the expensive way: they download the whole HTML, throw away the navigation, scripts and styles, and keep the
 text. Some of them now say what they would rather have, with `Accept: text/markdown`. This package answers that request for
@@ -863,6 +886,8 @@ mechanisms work without it; you'd then provision sites manually via `provisionSi
 | `emdash-multisite/vite` | `multisiteCaches()` Vite plugin (per-site cache patch + classification) |
 | `emdash-multisite/middleware` | `onRequest` outer middleware (hostname→site + org→site glue + status route) |
 | `emdash-multisite/edge-cache` | host-aware edge cache rules: `cacheableRequest`, `guardResponse`, `normalizeHost`, purge helpers |
+| `emdash-multisite/AuthLinks.astro` | header component: Sign in / Sign up / My account / Admin links (needs `authLinks: true`) |
+| `emdash-multisite/llms` | `GET` for a public `/llms.txt` route, served by the SEO plugin (see "llms.txt") |
 | `emdash-multisite/markdown` | `withMarkdown(request, next, options?)`: serve Markdown to AI agents that send `Accept: text/markdown`; optional `Link` headers and robots.txt Content Signals |
 | `emdash-multisite/db/d1` | runtime entry for the wrapped Cloudflare D1 adapter |
 | `emdash-multisite/db/sqlite` | runtime entry for the wrapped SQLite adapter (local dev) |
