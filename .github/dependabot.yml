@@ -1,0 +1,27 @@
+# Dependabot keeps dev dependencies and GitHub Actions current (weekly, grouped).
+# The package has no runtime dependencies; emdash/@emdash-cms/* are peers. An EmDash bump can change the
+# cache shapes the Vite patch matches (see AGENTS.md "GOTCHAS"), so review emdash PRs with the cache tripwire.
+version: 2
+updates:
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 3
+    open-pull-requests-limit: 5
+    groups:
+      emdash:
+        patterns:
+          - "emdash"
+          - "@emdash-cms/*"
+      dev-tools:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "emdash"
+          - "@emdash-cms/*"
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
