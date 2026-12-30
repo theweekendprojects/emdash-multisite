@@ -7,6 +7,11 @@ contain breaking changes).
 
 ## [Unreleased]
 ## [0.9.0] - 2026-12-29
+### Fixed
+- **Themed pages were never edge-cached** (regression in the unreleased custom-domains work). The middleware looked up the
+  request's site on `context.request` after `handle()`, but a theme rewrite replaces `context.request`, so every themed page
+  and `/llms.txt` lost its site tag and got `no-store`. Core routes (robots.txt, sitemaps) were unaffected. The original
+  Request is now kept. Check: `scripts/cache-check.mjs` in the host (MISS then HIT on a plain second request).
 ### Added
 - `emdash-multisite/AuthLinks.astro`: the header component for the Sign in / Sign up / My account / Admin links (`authLinks: true`).
   Hosts used to copy it from a reference app.

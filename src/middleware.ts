@@ -273,13 +273,16 @@ export async function onRequest(context: Ctx, next: Next): Promise<Response> {
 	const edit = classifyEdit(method, context.url.pathname);
 	// The body can be read only once: peek at a clone before the route consumes it. Only content saves need it.
 	const body = edit && edit !== "always" ? await context.request.clone().json().catch(() => null) : null;
+	// Keep the original Request: a theme rewrite (`next("/theme-routes/...")`) replaces `context.request`, and a lookup on the
+	// new object found no site, so every themed page lost its cache tag and was never edge-cached (no-store).
+	const request = context.request;
 	const response = await handle(context, next);
 	// The site `handle` decided, not a second resolve: a custom host's entry can change in between (another request's lookup).
-	const site = siteOfRequest.get(context.request);
+	const site = siteOfRequest.get(request);
 	if (site && edit && response.status >= 200 && response.status < 300 && touchesPublicPage(edit, body)) {
 		after(async () => void (await purgeSiteCache(site)));
 	}
-	if (!context.request.headers.has(EDGE_REQUEST_HEADER) || !site) return response;
+	if (!request.headers.has(EDGE_REQUEST_HEADER) || !site) return response;
 	return tagSite(response, method, site);
 }
 
